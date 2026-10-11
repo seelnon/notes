@@ -56,6 +56,14 @@
         <aside id="sidebar">
           <div class="sidebar-search">
             <input type="text" id="search-notes" placeholder="SEARCH NOTES..." />
+            <div id="color-filter-bar" class="color-filter-bar">
+              <div id="color-filter-toggle" class="color-filter-line-wrapper" role="button" tabindex="0" title="Click to filter folders by color (Double-click to toggle all)" aria-label="Toggle folder color filters" aria-expanded="false">
+                <div id="color-filter-line" class="color-filter-line"></div>
+              </div>
+              <div id="color-filter-panel" class="color-filter-panel collapsed">
+                <div id="color-filter-swatches" class="color-filter-swatches"></div>
+              </div>
+            </div>
           </div>
           <div id="note-list"></div>
           <div class="sidebar-footer">

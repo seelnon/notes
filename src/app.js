@@ -75,6 +75,34 @@ class CavemanApp {
     this.paletteGridEl = document.getElementById('settings-palette-grid');
     this.showEditorHighlights = localStorage.getItem('caveman-show-editor-highlights') !== 'false';
 
+    // Folder Color Filter Elements & State
+    this.colorFilterBar = document.getElementById('color-filter-bar');
+    this.colorFilterToggle = document.getElementById('color-filter-toggle');
+    this.colorFilterLine = document.getElementById('color-filter-line');
+    this.colorFilterPanel = document.getElementById('color-filter-panel');
+    this.colorFilterSwatches = document.getElementById('color-filter-swatches');
+    this.colorFilterAllBtn = document.getElementById('color-filter-all');
+    this.colorFilterNoneBtn = document.getElementById('color-filter-none');
+    this.isColorFilterOpen = false;
+
+    // Initialize 10 folder colors - all toggled ON by default
+    const allFolderColors = this.getFolderColorPalette().map(c => c.toLowerCase());
+    const savedColorFilter = localStorage.getItem('caveman-folder-color-filter');
+    if (savedColorFilter) {
+      try {
+        const parsed = JSON.parse(savedColorFilter);
+        if (Array.isArray(parsed)) {
+          this.activeFolderColors = new Set(parsed.map(c => String(c).toLowerCase()));
+        } else {
+          this.activeFolderColors = new Set(allFolderColors);
+        }
+      } catch (_) {
+        this.activeFolderColors = new Set(allFolderColors);
+      }
+    } else {
+      this.activeFolderColors = new Set(allFolderColors);
+    }
+
     // Search Widget Elements
     this.editorSearchWidget = document.getElementById('editor-search-widget');
     this.editorSearchInput = document.getElementById('editor-search-input');
@@ -291,6 +319,7 @@ class CavemanApp {
       }
 
       this.renderPaletteInSettings();
+      this.initColorFilter();
       
       // Initialize Highlights Toggle
       this.showHighlightsCheck = document.getElementById('show-editor-highlights-check');
@@ -1303,6 +1332,13 @@ class CavemanApp {
       localStorage.setItem('caveman-custom-folders', JSON.stringify(this.customFolders));
     }
 
+    // Ensure uncolored folder filter is enabled so new folder is visible
+    if (this.activeFolderColors && !this.activeFolderColors.has('')) {
+      this.activeFolderColors.add('');
+      this.saveFolderColorFilter();
+      this.renderColorFilterSwatches();
+    }
+
     // Uncollapse parent folders so the new folder is visible
     if (parentPath) {
       const parts = parentPath.split('/');
@@ -1742,12 +1778,168 @@ class CavemanApp {
         this.tintPalette[index] = newColor;
         item.style.backgroundColor = newColor;
         this.savePalette();
+        this.renderColorFilterSwatches();
         this.renderNoteList(); 
       };
       
       item.appendChild(input);
       this.paletteGridEl.appendChild(item);
     });
+  }
+
+  // --- Folder Color Filtering System ---
+  getFolderColorPalette() {
+    const list = [...(this.tintPalette || this.DEFAULT_PALETTE)];
+    // Empty string represents uncolored / default tint
+    if (!list.includes('')) {
+      list.push('');
+    }
+    while (list.length < 10) {
+      list.push('');
+    }
+    return list.slice(0, 10);
+  }
+
+  initColorFilter() {
+    if (!this.colorFilterToggle || !this.colorFilterPanel) return;
+
+    this.colorFilterToggle.addEventListener('click', (e) => {
+      e.stopPropagation();
+      this.toggleColorFilterDropdown();
+    });
+
+    this.colorFilterToggle.addEventListener('dblclick', (e) => {
+      e.stopPropagation();
+      const palette = this.getFolderColorPalette();
+      const allEnabled = palette.every(c => this.activeFolderColors.has(c.toLowerCase()));
+      this.setAllFolderColors(!allEnabled);
+    });
+
+    this.colorFilterToggle.addEventListener('keydown', (e) => {
+      if (e.key === 'Enter' || e.key === ' ') {
+        e.preventDefault();
+        e.stopPropagation();
+        this.toggleColorFilterDropdown();
+      }
+    });
+
+    if (this.colorFilterAllBtn) {
+      this.colorFilterAllBtn.addEventListener('click', (e) => {
+        e.stopPropagation();
+        this.setAllFolderColors(true);
+      });
+    }
+
+    if (this.colorFilterNoneBtn) {
+      this.colorFilterNoneBtn.addEventListener('click', (e) => {
+        e.stopPropagation();
+        this.setAllFolderColors(false);
+      });
+    }
+
+    this.renderColorFilterSwatches();
+    this.updateColorFilterLineState();
+  }
+
+  toggleColorFilterDropdown(forcedState) {
+    this.isColorFilterOpen = typeof forcedState === 'boolean' ? forcedState : !this.isColorFilterOpen;
+    if (this.colorFilterPanel) {
+      this.colorFilterPanel.classList.toggle('open', this.isColorFilterOpen);
+    }
+    if (this.colorFilterToggle) {
+      this.colorFilterToggle.classList.toggle('open', this.isColorFilterOpen);
+      this.colorFilterToggle.setAttribute('aria-expanded', this.isColorFilterOpen ? 'true' : 'false');
+    }
+  }
+
+  renderColorFilterSwatches() {
+    if (!this.colorFilterSwatches) return;
+    this.colorFilterSwatches.innerHTML = '';
+    const palette = this.getFolderColorPalette();
+
+    const colorNames = {
+      '#ffadad': 'Coral',
+      '#ffd6a5': 'Peach',
+      '#fdffb6': 'Yellow',
+      '#caffbf': 'Green',
+      '#9bf6ff': 'Cyan',
+      '#a0c4ff': 'Blue',
+      '#bdb2ff': 'Purple',
+      '#ffc6ff': 'Pink',
+      '#fffffc': 'White',
+      '': 'No Tint (Default)'
+    };
+
+    palette.forEach((color) => {
+      const norm = color.toLowerCase();
+      const isActive = this.activeFolderColors.has(norm);
+      const swatch = document.createElement('div');
+      swatch.className = `color-filter-swatch ${isActive ? 'active' : 'toggled-off'} ${!color ? 'empty' : ''}`;
+      if (color) {
+        swatch.style.backgroundColor = color;
+      }
+      const label = colorNames[norm] || (color ? color : 'No Tint');
+      swatch.title = `${label} - ${isActive ? 'Active (Click to hide folders)' : 'Hidden (Click to show folders)'}`;
+      swatch.setAttribute('role', 'checkbox');
+      swatch.setAttribute('aria-checked', isActive ? 'true' : 'false');
+      swatch.setAttribute('aria-label', `Filter by ${label}`);
+
+      swatch.addEventListener('click', (e) => {
+        e.stopPropagation();
+        this.toggleFolderColor(color);
+      });
+
+      this.colorFilterSwatches.appendChild(swatch);
+    });
+
+    this.updateColorFilterLineState();
+  }
+
+  toggleFolderColor(color) {
+    const norm = color.toLowerCase();
+    if (this.activeFolderColors.has(norm)) {
+      this.activeFolderColors.delete(norm);
+    } else {
+      this.activeFolderColors.add(norm);
+    }
+    this.saveFolderColorFilter();
+    this.renderColorFilterSwatches();
+    this.renderNoteList();
+  }
+
+  setAllFolderColors(enableAll) {
+    const palette = this.getFolderColorPalette();
+    if (enableAll) {
+      this.activeFolderColors = new Set(palette.map(c => c.toLowerCase()));
+    } else {
+      this.activeFolderColors.clear();
+    }
+    this.saveFolderColorFilter();
+    this.renderColorFilterSwatches();
+    this.renderNoteList();
+  }
+
+  saveFolderColorFilter() {
+    localStorage.setItem('caveman-folder-color-filter', JSON.stringify([...this.activeFolderColors]));
+  }
+
+  updateColorFilterLineState() {
+    if (!this.colorFilterLine) return;
+    const palette = this.getFolderColorPalette();
+    const allEnabled = palette.every(c => this.activeFolderColors.has(c.toLowerCase()));
+    this.colorFilterLine.classList.toggle('is-filtering', !allEnabled);
+    if (!allEnabled) {
+      this.colorFilterToggle?.setAttribute('title', 'Folder color filtering active - Click to toggle panel');
+    } else {
+      this.colorFilterToggle?.setAttribute('title', 'Filter folders by color - Click to toggle panel');
+    }
+  }
+
+  isFolderColorVisible(folderPath) {
+    if (!this.activeFolderColors) return true;
+    const settings = this.folderSettings[folderPath] || {};
+    const color = (settings.color || '').toLowerCase();
+    return this.activeFolderColors.has(color);
   }
 
   async loadNotes() {
@@ -1846,6 +2038,10 @@ class CavemanApp {
     // Sort and render subfolders
     Object.keys(node.folders).sort().forEach(name => {
       const folder = node.folders[name];
+      // Filter out folders with disabled tint colors
+      if (!this.isFolderColorVisible(folder.path)) {
+        return;
+      }
       const isCollapsed = this.collapsedFolders.includes(folder.path);
       const isRenaming = this.renamingFolder === folder.path;
       

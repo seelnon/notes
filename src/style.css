@@ -133,18 +133,185 @@ body {
 }
 
 .sidebar-search {
-  padding: 12px;
+  padding: 12px 12px 9px 12px;
   background: var(--bg-secondary);
   border-bottom: var(--border-thick);
 }
 
 .sidebar-search input {
+  display: block;
   width: 100%;
   background: transparent;
   border: 1px solid var(--text-primary);
   padding: 6px 8px;
   font-size: 11px;
   outline: none;
+  box-sizing: border-box;
+  margin: 0;
+}
+
+/* Folder Color Filter Slide-Down Bar */
+.color-filter-bar {
+  margin-top: 0;
+  position: relative;
+  width: 100%;
+  box-sizing: border-box;
+}
+
+.color-filter-line-wrapper {
+  padding: 0;
+  margin: 0;
+  cursor: pointer;
+  display: block;
+  width: 100%;
+  height: 3px;
+  outline: none;
+  box-sizing: border-box;
+}
+
+.color-filter-line {
+  width: 100%;
+  height: 3px;
+  background: var(--text-primary);
+  opacity: 0.35;
+  transition: opacity 0.15s ease, background 0.15s ease;
+  border-radius: 0;
+  box-sizing: border-box;
+}
+
+.color-filter-line-wrapper:hover .color-filter-line {
+  opacity: 1;
+}
+
+.color-filter-line-wrapper:focus-visible .color-filter-line {
+  opacity: 1;
+  outline: 1px solid var(--text-primary);
+}
+
+.color-filter-line-wrapper.open .color-filter-line {
+  opacity: 1;
+}
+
+.color-filter-line.is-filtering {
+  background: repeating-linear-gradient(
+    90deg,
+    var(--text-primary) 0,
+    var(--text-primary) 6px,
+    transparent 6px,
+    transparent 10px
+  );
+  opacity: 0.85;
+}
+
+.color-filter-panel {
+  max-height: 0;
+  overflow: hidden;
+  opacity: 0;
+  transition: max-height 0.2s cubic-bezier(0.2, 0, 0, 1), opacity 0.15s ease, margin-top 0.15s ease;
+  margin-top: 0;
+  background: transparent;
+  pointer-events: none;
+}
+
+.color-filter-panel.open {
+  max-height: 40px;
+  opacity: 1;
+  margin-top: 5px;
+  pointer-events: auto;
+}
+
+.color-filter-swatches {
+  display: grid;
+  grid-template-columns: repeat(10, 1fr);
+  gap: 3px;
+  width: 100%;
+  box-sizing: border-box;
+}
+
+.color-filter-swatch {
+  aspect-ratio: 1 / 1;
+  width: 100%;
+  border: 1px solid var(--text-primary);
+  cursor: pointer;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  position: relative;
+  transition: opacity 0.15s ease, filter 0.15s ease;
+  user-select: none;
+  box-sizing: border-box;
+  background: transparent;
+}
+
+.color-filter-swatch:hover {
+  outline: 2px solid var(--text-primary);
+  outline-offset: -1px;
+  z-index: 2;
+}
+
+.color-filter-swatch.active {
+  opacity: 1;
+}
+
+.color-filter-swatch.active::after {
+  content: '✓';
+  font-size: 10px;
+  font-weight: 900;
+  color: #141414;
+  line-height: 1;
+  pointer-events: none;
+}
+
+.color-filter-swatch.toggled-off {
+  opacity: 0.25;
+  filter: grayscale(85%);
+  border-style: dashed;
+}
+
+.color-filter-swatch.toggled-off::after {
+  content: '✕';
+  font-size: 10px;
+  font-weight: 900;
+  color: #d32f2f;
+  line-height: 1;
+  pointer-events: none;
+}
+
+.color-filter-swatch.empty {
+  background: var(--bg-main) !important;
+  position: relative;
+}
+
+.color-filter-swatch.empty.active::after {
+  content: '✓';
+  color: var(--text-primary);
+}
+
+.color-filter-swatch.empty::before {
+  content: '';
+  position: absolute;
+  inset: 2px;
+  background: repeating-linear-gradient(
+    45deg,
+    transparent,
+    transparent 2px,
+    rgba(128, 128, 128, 0.2) 2px,
+    rgba(128, 128, 128, 0.2) 4px
+  );
+  pointer-events: none;
+}
+
+.color-filter-swatch.empty.active::before {
+  opacity: 0.35;
+}
+
+.night-mode .color-filter-swatch.active::after {
+  color: #14110e;
+  text-shadow: 0 0 1px rgba(255, 255, 255, 0.4);
+}
+
+.night-mode .color-filter-swatch.toggled-off::after {
+  color: #ff6b6b;
 }
 
 .sidebar-label {
