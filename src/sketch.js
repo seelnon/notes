@@ -532,17 +532,22 @@ export class SketchManager {
     }
     this.app.currentNote.sketches[sketchId] = data;
 
-    // Snapshot into history so text undo/redo preserves vector strokes and custom BG
-    if (typeof this.app.pushHistory === 'function') {
-      this.app.pushHistory();
-    }
+    // Cache SVG string & persist note cleanly (debounced by app scheduler to keep strokes at 120fps)
+    clearTimeout(this._svgCacheTimers?.[sketchId]);
+    if (!this._svgCacheTimers) this._svgCacheTimers = {};
+    this._svgCacheTimers[sketchId] = setTimeout(() => {
+      if (!this.app.currentNote || this.app.currentNote.isPublic) return;
+      const isNight = document.body.classList.contains('night-mode');
+      const svgStr = this.renderSVGString(data.width || 300, data.height || 300, data.strokes || [], isNight, data.bgColor);
+      const svgDataUrl = 'data:image/svg+xml;utf8,' + encodeURIComponent(svgStr);
+      if (this.app.vault) {
+        this.app.vault.saveImage(sketchId, svgDataUrl).catch(() => {});
+      }
+    }, 180);
 
-    // Cache SVG string in vault
-    const isNight = document.body.classList.contains('night-mode');
-    const svgStr = this.renderSVGString(data.width || 300, data.height || 300, data.strokes || [], isNight, data.bgColor);
-    const svgDataUrl = 'data:image/svg+xml;utf8,' + encodeURIComponent(svgStr);
-    if (this.app.vault) {
-      this.app.vault.saveImage(sketchId, svgDataUrl).catch(() => {});
+    if (typeof this.app.scheduleSketchSave === 'function') {
+      this.app.scheduleSketchSave();
+    } else if (this.app.vault && !this.app.currentNote.isPublic) {
       this.app.vault.saveNote(this.app.currentNote).catch(() => {});
     }
   }
@@ -586,65 +591,54 @@ export class SketchManager {
     return { id, width, height };
   }
 
-  syncWidgets(lines, lineTops) {
+  syncAnchors(anchors, paddingTop = 32) {
     if (!this.container || !this.scrollPane || !this.app.currentNote) {
       this.clearWidgets();
       return;
     }
 
     const activeSketchIds = new Set();
-    const totalLines = lines.length;
-    const lh = this.app.getLineHeight ? this.app.getLineHeight() : 24;
 
-    for (let i = 0; i < totalLines; i++) {
-      const line = lines[i];
-      if (!line) continue;
+    for (let i = 0; i < anchors.length; i++) {
+      const anchor = anchors[i];
+      const parsed = this.parseSketchTag(anchor.text);
+      const sketchId = (parsed && parsed.id) || anchor.id || `sk-line-${anchor.docLine}`;
+      const width = parsed ? parsed.width : anchor.width || 300;
+      const height = parsed ? parsed.height : anchor.height || 300;
+      const topPos = paddingTop + anchor.lineBottomY;
 
-      const parsed = this.parseSketchTag(line);
-      if (parsed) {
-        const startLine = i;
-        let sketchId = parsed.id;
-        if (!sketchId) {
-          sketchId = 'sk-' + Math.random().toString(36).substring(2, 8);
-        }
+      activeSketchIds.add(sketchId);
 
-        activeSketchIds.add(sketchId);
-
-        // Position injection row directly below the opening tag line (+ lineHeight)
-        const lineTop = (lineTops ? (lineTops[startLine] || 0) : startLine * lh);
-        const topPos = 32 + lineTop + lh;
-
-        let widget = this.widgets.get(sketchId);
-        if (!widget) {
-          const initialData = this.getSketchData(sketchId) || {
-            id: sketchId,
-            width: parsed.width,
-            height: parsed.height,
-            bgColor: '#241f1a',
-            strokes: []
-          };
-          widget = new SketchWidget(this, sketchId, parsed.width, parsed.height, initialData);
-          this.widgets.set(sketchId, widget);
-          this.scrollPane.appendChild(widget.el);
-        } else {
-          widget.updateDimensions(parsed.width, parsed.height);
-          const savedData = this.getSketchData(sketchId);
-          if (savedData) {
-            if (savedData.bgColor && savedData.bgColor !== widget.bgColor) {
-              widget.setBgColor(savedData.bgColor, false);
-            }
-            if (savedData.strokes && JSON.stringify(savedData.strokes) !== JSON.stringify(widget.strokes)) {
-              widget.strokes = [...savedData.strokes];
-              widget.redrawSVG();
-            }
+      let widget = this.widgets.get(sketchId);
+      if (!widget) {
+        const initialData = this.getSketchData(sketchId) || {
+          id: sketchId,
+          width,
+          height,
+          bgColor: '#241f1a',
+          strokes: []
+        };
+        widget = new SketchWidget(this, sketchId, width, height, initialData);
+        this.widgets.set(sketchId, widget);
+        this.scrollPane.appendChild(widget.el);
+      } else {
+        widget.updateDimensions(width, height);
+        const savedData = this.getSketchData(sketchId);
+        if (savedData) {
+          if (savedData.bgColor && savedData.bgColor !== widget.bgColor) {
+            widget.setBgColor(savedData.bgColor, false);
+          }
+          if (savedData.strokes && savedData.strokes.length !== widget.strokes.length) {
+            widget.strokes = [...savedData.strokes];
+            widget.redrawSVG();
           }
         }
-
-        widget.setPosition(topPos);
       }
+
+      widget.setPosition(topPos);
     }
 
-    // Cleanly destroy and remove DOM widgets that are no longer in the document
+    // Destroy DOM widgets whose anchor was removed or hidden inside a collapsed fold
     for (const [id, widget] of this.widgets.entries()) {
       if (!activeSketchIds.has(id)) {
         if (this.activeWidget === widget) this.activeWidget = null;
@@ -763,7 +757,7 @@ export class SketchWidget {
     // so no click or caret can ever bleed through into the textarea opening!
     this.el = document.createElement('div');
     this.el.className = 'sketch-injection-row';
-    this.el.style.height = `${this.height + 64}px`;
+    this.el.style.height = `${this.height + 74}px`;
 
     // Inner card widget containing the canvas, header, toolbar and popover
     this.card = document.createElement('div');
@@ -941,7 +935,7 @@ export class SketchWidget {
     if (this.width === width && this.height === height) return;
     this.width = width;
     this.height = height;
-    this.el.style.height = `${this.height + 64}px`;
+    this.el.style.height = `${this.height + 74}px`;
     if (this.card) {
       this.card.style.width = `${this.width + 4}px`;
     }
@@ -955,30 +949,20 @@ export class SketchWidget {
 
   setHeight(newHeight) {
     if (this.height === newHeight) return;
-    const editor = this.manager.app.editorEl;
-    if (!editor) return;
-    const text = editor.value;
-    const lines = text.split('\n');
-    let found = false;
-    for (let i = 0; i < lines.length; i++) {
-      const line = lines[i];
-      const parsed = this.manager.parseSketchTag(line);
-      if (parsed && parsed.id === this.id) {
-        lines[i] = `[sketch:${this.id} ${this.width} ${newHeight}]`;
-        found = true;
+    const surface = this.manager.app.editorSurface;
+    const engine = this.manager.app.wasmEngine;
+    if (!surface || !engine || !engine.ready) return;
+
+    const anchors = engine.collectSketchAnchors();
+    for (const a of anchors) {
+      const parsed = this.manager.parseSketchTag(a.text);
+      if (parsed && parsed.id === this.sketchId) {
+        const lineStart = engine.lineColToUtf16(a.docLine, 0);
+        const newTag = `[sketch:${this.sketchId} ${this.width} ${newHeight}]`;
+        const replaced = a.text.replace(/\[sketch[^\]]*\]/i, newTag);
+        surface.applyEdit(lineStart, lineStart + a.text.length, replaced, null, true);
         break;
       }
-    }
-    if (found) {
-      editor.value = lines.join('\n');
-      const sel = editor.selectionStart;
-      const res = this.manager.app.reconcileSketchSpacers(editor.value, sel);
-      if (res.modified) {
-        editor.value = res.text;
-        editor.setSelectionRange(res.cursor, res.cursor);
-      }
-      this.manager.app.handleInput();
-      this.manager.app.requestFastLineNumbers(true);
     }
   }
 
@@ -1704,8 +1688,8 @@ export class SketchWidget {
     const svgStr = this.manager.renderSVGString(this.width, this.height, this.strokes, isNight, this.bgColor);
     try {
       await navigator.clipboard.writeText(svgStr);
-      if (this.manager.app.statusMessenger) {
-        this.manager.app.statusMessenger.show('SVG copied to clipboard');
+      if (typeof this.manager.app.statusMessenger === 'function') {
+        this.manager.app.statusMessenger('SVG copied to clipboard', 'success');
       }
     } catch (_) {}
   }

@@ -88,12 +88,9 @@
           </div>
           <div class="split-view">
             <div id="editor-wrapper">
-              <div id="line-numbers"></div>
-              <div id="editor-highlights"></div>
-              <div id="search-marks"></div>
-              <div id="editor-color-widgets"></div>
+              <canvas id="editor-canvas"></canvas>
+              <textarea id="editor-input-proxy" aria-label="Editor input" autocapitalize="off" autocomplete="off" autocorrect="off" spellcheck="false"></textarea>
               <div id="editor-sketch-widgets"></div>
-              <textarea id="editor" spellcheck="true" placeholder="Write your markdown here... (Paste images with Ctrl+V)"></textarea>
               <div id="editor-scrollbar" class="editor-scrollbar" aria-hidden="true">
                 <div id="editor-scrollbar-track" class="editor-scrollbar-track">
                   <div id="editor-scrollbar-thumb" class="editor-scrollbar-thumb"></div>
@@ -184,7 +181,7 @@
             <label>ENGINE & PERFORMANCE</label>
             <label class="checkbox-container">
               <input type="checkbox" id="native-engine-check" checked />
-              <span>Fast Incremental Engine (C++ / WASM acceleration)</span>
+              <span>Fast Incremental Engine (Rust / WASM acceleration)</span>
             </label>
           </div>
           <div class="control-group">

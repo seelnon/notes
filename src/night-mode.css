@@ -50,28 +50,6 @@ body.night-mode #editor-wrapper {
   background: var(--bg-workspace);
 }
 
-body.night-mode #line-numbers {
-  background: rgba(0, 0, 0, 0.2);
-  color: #a18a5e; /* Light coffee gold */
-  opacity: 0.8;
-  border-right: 1px dashed #a18a5e;
-}
-
-body.night-mode #editor {
-  color: #a18a5e; /* Light coffee gold text */
-  background: transparent;
-  caret-color: #a18a5e;
-}
-
-body.night-mode #editor-highlights mark {
-  background-color: rgba(255, 230, 0, 0.15) !important; /* Faint yellow glow for matches */
-}
-
-body.night-mode #editor-highlights mark.current {
-  background-color: rgba(255, 120, 0, 0.25) !important; /* High contrast orange for current */
-  border-bottom: 2px solid #ff7800 !important;
-}
-
 body.night-mode #preview {
   background: #241f1a;
   color: #a18a5e;
@@ -233,15 +211,6 @@ body.night-mode input[type="checkbox"]:checked::after, body.night-mode #preview 
 }
 
 /* Night Mode Scrollbars */
-body.night-mode #editor {
-  scrollbar-width: none !important;
-  -ms-overflow-style: none !important;
-}
-body.night-mode #editor::-webkit-scrollbar {
-  display: none !important;
-  width: 0 !important;
-  height: 0 !important;
-}
 
 body.night-mode ::-webkit-scrollbar-track {
   background: #1c1814;

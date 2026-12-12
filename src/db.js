@@ -1,7 +1,61 @@
 /**
- * Caveman Notes - Database Module
- * Pure IndexedDB logic
+ * Fri-ren Notes - Database Module
+ * Non-blocking IndexedDB storage without blocking JSON.parse(JSON.stringify) clones
  */
+function sanitizeSketchesForDb(sketches) {
+  if (!sketches || typeof sketches !== 'object') return undefined;
+  const clean = {};
+  for (const [id, data] of Object.entries(sketches)) {
+    if (!data || typeof data !== 'object') continue;
+    clean[id] = {
+      id: data.id || id,
+      width: data.width || 300,
+      height: data.height || 300,
+      bgColor: data.bgColor || '#241f1a',
+      strokes: Array.isArray(data.strokes)
+        ? data.strokes.map((s) => ({
+            tool: s.tool,
+            color: s.color,
+            size: s.size,
+            width: s.width,
+            opacity: s.opacity,
+            tipShape: s.tipShape,
+            minSizeFactor: s.minSizeFactor,
+            nonCompoundingOpacity: s.nonCompoundingOpacity,
+            polygonPath: s.polygonPath,
+            d: s.d,
+            points: Array.isArray(s.points)
+              ? s.points.map((p) => ({ x: p.x, y: p.y, pressure: p.pressure, size: p.size }))
+              : undefined,
+          }))
+        : [],
+    };
+  }
+  return clean;
+}
+
+export function buildSerializableNote(note) {
+  const out = {
+    title: note.title || 'Untitled',
+    folder: note.folder || '',
+    content: note.content || '',
+    createdAt: note.createdAt || Date.now(),
+    updatedAt: note.updatedAt || Date.now(),
+    lastViewMode: note.lastViewMode || 'preview',
+  };
+  if (note.id !== undefined) out.id = note.id;
+  if (Array.isArray(note.foldedHeaders) && note.foldedHeaders.length > 0) {
+    out.foldedHeaders = note.foldedHeaders.slice();
+  }
+  if (note.sketches) {
+    out.sketches = sanitizeSketchesForDb(note.sketches);
+  }
+  if (note.canvasData !== undefined) {
+    out.canvasData = note.canvasData;
+  }
+  return out;
+}
+
 export class Vault {
   constructor() {
     this.dbName = 'CavemanVault_2';
@@ -10,11 +64,11 @@ export class Vault {
 
   async init() {
     if (this.db) return Promise.resolve();
-    
+
     return new Promise((resolve, reject) => {
       try {
         const request = indexedDB.open(this.dbName, 2);
-        
+
         request.onupgradeneeded = (e) => {
           const db = e.target.result;
           if (!db.objectStoreNames.contains('notes')) {
@@ -31,12 +85,12 @@ export class Vault {
         };
 
         request.onerror = (e) => {
-          console.error("Vault activation error:", e.target.error);
+          console.error('Vault activation error:', e.target.error);
           reject(e.target.error);
         };
 
         request.onblocked = () => {
-          console.warn("Vault upgrade blocked. Please close other instances of this monolith.");
+          console.warn('Vault upgrade blocked. Please close other instances.');
         };
       } catch (err) {
         reject(err);
@@ -56,15 +110,14 @@ export class Vault {
   async saveNote(note) {
     return new Promise((resolve, reject) => {
       try {
-        // Deep copy to ensure no non-serializable objects (like HTMLImageElement) leak into IndexedDB
-        const cleanNote = JSON.parse(JSON.stringify(note));
+        const cleanNote = buildSerializableNote(note);
         const tx = this.db.transaction('notes', 'readwrite');
         const store = tx.objectStore('notes');
         const request = store.put(cleanNote);
         request.onsuccess = () => resolve(request.result);
         request.onerror = (e) => reject(e);
       } catch (e) {
-        console.error("Critical: Failed to serialize note for storage", e);
+        console.error('Critical: Failed to serialize note for storage', e);
         reject(e);
       }
     });
