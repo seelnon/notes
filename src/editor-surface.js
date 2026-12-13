@@ -6,6 +6,7 @@
 // ==============================================================================
 
 import { TokenKind } from './wasm-engine.js';
+import { SWATCH_SLOT_CHAR, resolveThemeColorToken } from './theme-colors.js';
 
 const GUTTER_WIDTH = 50;
 const PADDING_LEFT = 20;
@@ -248,6 +249,7 @@ export class EditorSurface {
     const h = Math.max(100, Math.round(rect.height));
     const dpr = window.devicePixelRatio || 1;
 
+    let sizeChanged = false;
     if (this.clientWidth !== w || this.clientHeight !== h || this.dpr !== dpr) {
       this.clientWidth = w;
       this.clientHeight = h;
@@ -256,6 +258,7 @@ export class EditorSurface {
       this.canvas.height = Math.round(h * dpr);
       this.canvas.style.width = `${w}px`;
       this.canvas.style.height = `${h}px`;
+      sizeChanged = true;
     }
 
     this.updateTypography();
@@ -264,7 +267,15 @@ export class EditorSurface {
     }
     this.clampScroll();
     this.syncDependents();
-    this.requestRender();
+    if (sizeChanged && this.app.viewMode === 'editor' && this.engine.ready) {
+      if (this._renderRaf) {
+        cancelAnimationFrame(this._renderRaf);
+        this._renderRaf = null;
+      }
+      this.renderFrame();
+    } else {
+      this.requestRender();
+    }
   }
 
   clampScroll() {
@@ -300,16 +311,13 @@ export class EditorSurface {
 
   syncDependents() {
     this.updateScrollbar();
-    if (this.app && this.app.sketchManager) {
-      this.app.sketchManager.syncScroll(this.scrollTop, this.scrollLeft);
-    }
   }
 
   syncSketchWidgets() {
     if (!this.app || !this.app.sketchManager || !this.engine.ready) return;
     const anchors = this.engine.collectSketchAnchors();
     this.app.sketchManager.syncAnchors(anchors, PADDING_TOP);
-    this.app.sketchManager.syncScroll(this.scrollTop, this.scrollLeft);
+    this.app.sketchManager.syncViewport(this.scrollTop, this.scrollLeft, this.clientHeight, PADDING_TOP);
   }
 
   loadText(text, foldedHeaders = null) {
@@ -487,6 +495,14 @@ export class EditorSurface {
     };
   }
 
+  getUtf16AtClientPoint(clientX, clientY) {
+    if (!this.engine.ready) return 0;
+    const pt = this.clientPointToCanvas({ clientX, clientY });
+    const relX = Math.max(0, pt.x - TEXT_X_ORIGIN + this.scrollLeft);
+    const docY = Math.max(0, pt.y - PADDING_TOP + this.scrollTop);
+    return this.engine.xyToUtf16(relX, docY);
+  }
+
   findSwatchAt(x, y) {
     for (let i = 0; i < this.visibleSwatches.length; i++) {
       const sw = this.visibleSwatches[i];
@@ -536,7 +552,13 @@ export class EditorSurface {
     this.canvas.addEventListener('mousemove', (e) => {
       const pt = this.clientPointToCanvas(e);
       const sw = this.findSwatchAt(pt.x, pt.y);
+      const hoverChanged =
+        (this.hoveredSwatch?.docLine !== sw?.docLine) ||
+        (this.hoveredSwatch?.colU16 !== sw?.colU16);
       this.hoveredSwatch = sw;
+      if (hoverChanged) {
+        this.requestRender();
+      }
       if (sw) {
         this.canvas.style.cursor = 'pointer';
       } else if (pt.x < GUTTER_WIDTH) {
@@ -567,7 +589,7 @@ export class EditorSurface {
           width: sw.w,
           height: sw.h,
         };
-        this.app.openColorPickerForMacro(sw.docLine, anchorRect, sw.hex);
+        this.app.openColorPickerForMacro(sw.docLine, anchorRect, sw.hex, sw.colU16);
         return;
       }
 
@@ -589,6 +611,9 @@ export class EditorSurface {
 
       // 3. Text click / double / triple / shift-select
       this.focus();
+      if (!e.shiftKey && this.selAnchor === this.selFocus) {
+        this.expandColorMacroAroundCursor(this.selFocus);
+      }
       const relX = Math.max(0, pt.x - TEXT_X_ORIGIN + this.scrollLeft);
       const docY = Math.max(0, pt.y - PADDING_TOP + this.scrollTop);
       const pos = this.engine.xyToUtf16(relX, docY);
@@ -651,6 +676,26 @@ export class EditorSurface {
       this._dragAutoScrollRaf = requestAnimationFrame(autoScrollTick);
     });
 
+    this.canvas.addEventListener('contextmenu', (e) => {
+      if (e.shiftKey) return; // Allow Shift+Right-Click native browser menu fallback
+      e.preventDefault();
+      e.stopPropagation();
+      if (this.app.sketchManager) this.app.sketchManager.bakeAll();
+      this.focus();
+
+      const clickPos = this.getUtf16AtClientPoint(e.clientX, e.clientY);
+      const sel = this.getSelectionRange();
+      const hasSel = sel.end > sel.start;
+      if (!hasSel || clickPos < sel.start || clickPos > sel.end) {
+        this.setSelection(clickPos, clickPos);
+        this.preferredX = null;
+      }
+
+      if (typeof this.app.openEditorContextMenu === 'function') {
+        this.app.openEditorContextMenu(e, clickPos);
+      }
+    });
+
     // Unified smooth scrolling for BOTH text and embedded sketch blocks
     this.wrapper.addEventListener(
       'wheel',
@@ -672,13 +717,21 @@ export class EditorSurface {
             this._scrollAnimRaf = null;
             this.syncDependents();
             this.positionInputProxy();
-            this.requestRender();
+            if (this._renderRaf) {
+              cancelAnimationFrame(this._renderRaf);
+              this._renderRaf = null;
+            }
+            this.renderFrame();
             return;
           }
           this.scrollTop = Math.round(this.scrollTop + diff * 0.42);
           this.syncDependents();
           this.positionInputProxy();
-          this.requestRender();
+          if (this._renderRaf) {
+            cancelAnimationFrame(this._renderRaf);
+            this._renderRaf = null;
+          }
+          this.renderFrame();
           this._scrollAnimRaf = requestAnimationFrame(step);
         };
 
@@ -725,8 +778,12 @@ export class EditorSurface {
       if (!val) return;
       this.inputProxy.value = '';
       const { start, end } = this.getSelectionRange();
-      this.applyEdit(start, end, val, start + val.length, true);
-      this.maybeFinalizeUntaggedSketch(start + val.length);
+      const afterCursor = start + val.length;
+      this.applyEdit(start, end, val, afterCursor, true);
+      if (!this.maybeAutoInsertColorSlot(afterCursor, val)) {
+        this.maybeExpandColorMacro(afterCursor, val);
+      }
+      this.maybeFinalizeUntaggedSketch(this.selFocus);
     });
 
     this.inputProxy.addEventListener('copy', (e) => {
@@ -777,8 +834,9 @@ export class EditorSurface {
         this.inputProxy.value = '';
         if (txt.length === 0) return;
         const { start, end } = this.getSelectionRange();
+        const normalizedTxt = this.normalizePastedColorTags(txt, start);
         this.engine.sealUndo();
-        this.applyEdit(start, end, txt, start + txt.length, true);
+        this.applyEdit(start, end, normalizedTxt, start + normalizedTxt.length, true);
         this.assignMissingSketchIdsInDoc();
       }
     });
@@ -794,21 +852,183 @@ export class EditorSurface {
     this.setSelection(this.selAnchor, pos);
   }
 
+  isLineCodeBody(lineIdx) {
+    if (!this.engine.ready) return false;
+    const y = this.engine.lineToY(lineIdx);
+    const vp = this.engine.prepareViewport(Math.max(0, y - 2), this.lineHeight + 4, 0);
+    for (let i = 0; i < vp.rowCount; i++) {
+      const o = vp.rowsBase + i * 12;
+      if (vp.u32[o] === lineIdx) {
+        return (vp.u32[o + 5] & ((1 << 6) | (1 << 8))) !== 0;
+      }
+    }
+    return false;
+  }
+
+  normalizePastedColorTags(txt, startU16) {
+    if (!txt || !/color\s*=/i.test(txt)) return txt;
+    const { line } = this.engine.utf16ToLineCol(startU16);
+    if (this.isLineCodeBody(line)) return txt;
+    const preserved = [];
+    let masked = txt.replace(/(```[\s\S]*?```|~~~[\s\S]*?~~~|`[^`\n]+`)/g, (m) => {
+      const token = `\x00CBLK${preserved.length}\x00`;
+      preserved.push(m);
+      return token;
+    });
+    masked = masked.replace(
+      /(\[|<)color\s*=\s*(?:([□■])\s*)?([a-zA-Z]+)\s*(\]|>)/gi,
+      (full, openChar, _box, name) => {
+        const hex = resolveThemeColorToken(name);
+        if (!hex) return full;
+        const closeChar = openChar === '<' ? '>' : ']';
+        return `${openChar}color=${SWATCH_SLOT_CHAR} ${hex}${closeChar}`;
+      }
+    );
+    for (let i = 0; i < preserved.length; i++) {
+      masked = masked.split(`\x00CBLK${i}\x00`).join(preserved[i]);
+    }
+    return masked;
+  }
+
+  maybeAutoInsertColorSlot(cursorPos, typedVal) {
+    if (typedVal !== '=') return false;
+    const { line, col } = this.engine.utf16ToLineCol(cursorPos);
+    if (this.isLineCodeBody(line)) return false;
+    const lineText = this.engine.getLineText(line);
+    const before = lineText.slice(0, col);
+    const match = before.match(/(\[|<)color=$/i);
+    if (!match) return false;
+
+    const closeCh = match[1] === '<' ? '>' : ']';
+    const after = lineText.slice(col);
+    // Avoid duplicating if already contains a swatch char or #hex
+    if (/^\s*(?:[□■]|#)/.test(after)) return false;
+
+    const lineStart = this.engine.lineColToUtf16(line, 0);
+    const atU16 = lineStart + col;
+    if (after.startsWith(closeCh)) {
+      const insertText = `${SWATCH_SLOT_CHAR} `;
+      this.applyEdit(atU16, atU16, insertText, atU16 + insertText.length, true);
+    } else {
+      const insertText = `${SWATCH_SLOT_CHAR} ${closeCh}`;
+      // Place caret right before the closing bracket so user can type a name (red/yellow) or pick a color
+      this.applyEdit(atU16, atU16, insertText, atU16 + 2, true);
+    }
+    return true;
+  }
+
+  expandColorMacroAroundCursor(cursorPos) {
+    if (!this.engine.ready) return false;
+    const { line, col } = this.engine.utf16ToLineCol(cursorPos);
+    if (this.isLineCodeBody(line)) return false;
+    const lineText = this.engine.getLineText(line);
+    if (!lineText) return false;
+
+    const tagRe = /(\[|<)color\s*=\s*(?:([□■])\s*)?([a-zA-Z]+)\s*(\]|>)/gi;
+    let m;
+    let chosen = null;
+    while ((m = tagRe.exec(lineText)) !== null) {
+      const mStart = m.index;
+      const mEnd = m.index + m[0].length;
+      if (col >= mStart && col <= mEnd) {
+        chosen = m;
+        break;
+      }
+    }
+    if (!chosen) return false;
+
+    const resolvedHex = resolveThemeColorToken(chosen[3]);
+    if (!resolvedHex) return false;
+
+    const beforeTag = lineText.slice(0, chosen.index);
+    const afterTag = lineText.slice(chosen.index + chosen[0].length);
+    if (((beforeTag.match(/`/g) || []).length % 2 === 1) && afterTag.includes('`')) {
+      return false;
+    }
+
+    const openChar = chosen[1];
+    const closeChar = openChar === '<' ? '>' : ']';
+    const replacement = `${openChar}color=${SWATCH_SLOT_CHAR} ${resolvedHex}${closeChar}`;
+    if (chosen[0] === replacement) return false;
+
+    const lineStart = this.engine.lineColToUtf16(line, 0);
+    const startU16 = lineStart + chosen.index;
+    const endU16 = startU16 + chosen[0].length;
+    this.applyEdit(startU16, endU16, replacement, startU16 + replacement.length, true);
+    return true;
+  }
+
+  maybeExpandColorMacro(cursorPos, typedVal) {
+    if (!typedVal || (typedVal !== ']' && typedVal !== '>')) return false;
+    return this.expandColorMacroAroundCursor(cursorPos);
+  }
+
+  tryTabSpellCompleteAtCursor(cursorPos) {
+    if (!this.engine.ready || cursorPos <= 0) return false;
+    const { line, col } = this.engine.utf16ToLineCol(cursorPos);
+    if (col <= 0 || this.isLineCodeBody(line)) return false;
+
+    const lineText = this.engine.getLineText(line);
+    if (!lineText || lineText.trim().length === 0) return false;
+
+    // Must be directly attached to a word character with no spacebar behind cursor
+    const prevChar = lineText[col - 1];
+    if (!prevChar || !/[a-zA-Z'\u2019]/.test(prevChar)) return false;
+
+    // Skip inside inline `code`
+    const beforeCursor = lineText.slice(0, col);
+    if (((beforeCursor.match(/`/g) || []).length % 2) === 1) return false;
+
+    const wordInfo = this.engine.extractAlphaWordAt(cursorPos);
+    const word = wordInfo && wordInfo.word;
+    if (!word || word.length < 2) return false;
+
+    // Prose-only guard (match Rust/Context Menu rules: skip ALL_CAPS & camelCase)
+    if (!/^[a-zA-Z][a-zA-Z'\u2019-]*$/.test(word)) return false;
+    const isAllUpper = word.length > 1 && word === word.toUpperCase() && /[A-Z]/.test(word);
+    if (isAllUpper || /[a-z][A-Z]/.test(word)) return false;
+
+    const lineStart = this.engine.lineColToUtf16(line, 0);
+    const localStart = wordInfo.start - lineStart;
+    const localEnd = wordInfo.end - lineStart;
+    if (localStart > 0) {
+      const charBeforeWord = lineText[localStart - 1];
+      if (charBeforeWord === '.' || charBeforeWord === '/' || charBeforeWord === '=' || charBeforeWord === '[') {
+        return false;
+      }
+    }
+    if (localEnd < lineText.length) {
+      const charAfterWord = lineText[localEnd];
+      if (charAfterWord === '(' || charAfterWord === '=' || charAfterWord === ':') {
+        return false;
+      }
+    }
+
+    // Only accept Tab replacement when word is misspelled or incomplete ("yet to come")
+    if (this.engine.checkWord(word)) return false;
+
+    const best = this.engine.tabCompleteWord(word);
+    if (!best || best === word) return false;
+
+    this.engine.sealUndo();
+    this.applyEdit(wordInfo.start, wordInfo.end, best, wordInfo.start + best.length, true);
+    this.engine.sealUndo();
+    return true;
+  }
+
   maybeFinalizeUntaggedSketch(cursorPos) {
     const { line } = this.engine.utf16ToLineCol(cursorPos);
     const lineText = this.engine.getLineText(line);
-    if (/\[sketch(?:\s+\d+(?:\s+\d+)?)?\]/i.test(lineText) && !/\[sketch:[a-zA-Z0-9_-]+/i.test(lineText)) {
-      const m = lineText.match(/\[sketch(?:\s+(\d+))?(?:\s+(\d+))?\]/i);
-      if (m) {
-        const w = m[1] ? Math.max(100, Math.min(1600, parseInt(m[1], 10))) : 300;
-        const h = m[2] ? Math.max(80, Math.min(2000, parseInt(m[2], 10))) : w;
-        const newId = 'sk-' + Math.random().toString(36).substring(2, 8);
-        const replacement = `[sketch:${newId} ${w} ${h}]`;
-        const lineStart = this.engine.lineColToUtf16(line, 0);
-        const matchStart = lineStart + m.index;
-        const matchEnd = matchStart + m[0].length;
-        this.applyEdit(matchStart, matchEnd, replacement, matchStart + replacement.length, false);
-      }
+    const m = lineText.match(/\[sketch(?:\s+(\d+))?(?:\s+(\d+))?\]/i);
+    if (m) {
+      const w = m[1] ? Math.max(100, Math.min(1600, parseInt(m[1], 10))) : 300;
+      const h = m[2] ? Math.max(80, Math.min(2000, parseInt(m[2], 10))) : w;
+      const newId = 'sk-' + Math.random().toString(36).substring(2, 8);
+      const replacement = `[sketch:${newId} ${w} ${h}]`;
+      const lineStart = this.engine.lineColToUtf16(line, 0);
+      const matchStart = lineStart + m.index;
+      const matchEnd = matchStart + m[0].length;
+      this.applyEdit(matchStart, matchEnd, replacement, matchStart + replacement.length, false);
     }
   }
 
@@ -816,16 +1036,14 @@ export class EditorSurface {
     const anchors = this.engine.collectSketchAnchors();
     for (let i = anchors.length - 1; i >= 0; i--) {
       const a = anchors[i];
-      if (!/\[sketch:[a-zA-Z0-9_-]+/i.test(a.text)) {
-        const m = a.text.match(/\[sketch(?:\s+(\d+))?(?:\s+(\d+))?\]/i);
-        if (m) {
-          const w = m[1] ? Math.max(100, Math.min(1600, parseInt(m[1], 10))) : 300;
-          const h = m[2] ? Math.max(80, Math.min(2000, parseInt(m[2], 10))) : w;
-          const newId = 'sk-' + Math.random().toString(36).substring(2, 8);
-          const rep = `[sketch:${newId} ${w} ${h}]`;
-          const s = this.engine.lineColToUtf16(a.docLine, m.index);
-          this.applyEdit(s, s + m[0].length, rep, null, false);
-        }
+      const m = a.text.match(/\[sketch(?:\s+(\d+))?(?:\s+(\d+))?\]/i);
+      if (m) {
+        const w = m[1] ? Math.max(100, Math.min(1600, parseInt(m[1], 10))) : 300;
+        const h = m[2] ? Math.max(80, Math.min(2000, parseInt(m[2], 10))) : w;
+        const newId = 'sk-' + Math.random().toString(36).substring(2, 8);
+        const rep = `[sketch:${newId} ${w} ${h}]`;
+        const s = this.engine.lineColToUtf16(a.docLine, m.index);
+        this.applyEdit(s, s + m[0].length, rep, null, false);
       }
     }
   }
@@ -834,6 +1052,26 @@ export class EditorSurface {
     if (this.isComposing) return;
     const isCtrl = e.ctrlKey || e.metaKey;
     const keyLower = (e.key || '').toLowerCase();
+
+    // If typing ']' / '>' right before an auto-closed bracket inside [color=...], overtype & expand color macro
+    if (!isCtrl && !e.altKey && (e.key === ']' || e.key === '>')) {
+      const { start, end } = this.getSelectionRange();
+      if (start === end) {
+        const nextCh = this.engine.sliceUtf16(end, end + 1);
+        if (nextCh === e.key) {
+          const { line, col } = this.engine.utf16ToLineCol(start);
+          const lineText = this.engine.getLineText(line);
+          const prefix = lineText.slice(0, col);
+          if (/(?:\[|<)color\s*=[^\n]*$/i.test(prefix)) {
+            e.preventDefault();
+            const movedPos = end + 1;
+            this.setSelection(movedPos, movedPos, true);
+            this.maybeExpandColorMacro(movedPos, e.key);
+            return;
+          }
+        }
+      }
+    }
 
     // Let global app shortcuts bubble cleanly unless handled specifically
     if (isCtrl && (keyLower === 'f' || keyLower === 'p' || keyLower === 'k' || e.key === '[' || e.key === ']')) {
@@ -893,17 +1131,30 @@ export class EditorSurface {
     // Enter
     if (e.key === 'Enter') {
       e.preventDefault();
+      if (!hasSel) {
+        this.expandColorMacroAroundCursor(start);
+      }
+      const cur = this.getSelectionRange();
       this.engine.sealUndo();
-      this.applyEdit(start, end, '\n', start + 1, true);
+      this.applyEdit(cur.start, cur.end, '\n', cur.start + 1, true);
       return;
     }
 
     // Tab / Shift+Tab
     if (e.key === 'Tab') {
       e.preventDefault();
+      if (!e.shiftKey && !hasSel) {
+        if (this.expandColorMacroAroundCursor(start)) {
+          return;
+        }
+        if (this.tryTabSpellCompleteAtCursor(start)) {
+          return;
+        }
+      }
+      const cur = this.getSelectionRange();
       this.engine.sealUndo();
       if (e.shiftKey) {
-        const { line, col } = this.engine.utf16ToLineCol(start);
+        const { line, col } = this.engine.utf16ToLineCol(cur.start);
         const lineText = this.engine.getLineText(line);
         let remove = 0;
         if (lineText.startsWith('  ')) remove = 2;
@@ -913,7 +1164,7 @@ export class EditorSurface {
           this.applyEdit(ls, ls + remove, '', ls + Math.max(0, col - remove), true);
         }
       } else {
-        this.applyEdit(start, end, '  ', start + 2, true);
+        this.applyEdit(cur.start, cur.end, '  ', cur.start + 2, true);
       }
       return;
     }
@@ -1002,6 +1253,12 @@ export class EditorSurface {
         this.setSelection(end, end, true);
         return;
       }
+      if (!e.shiftKey && !isCtrl) {
+        const nextCh = this.engine.sliceUtf16(this.selFocus, this.selFocus + 1);
+        if ((nextCh === ']' || nextCh === '>') && this.expandColorMacroAroundCursor(this.selFocus)) {
+          return;
+        }
+      }
       const total = this.engine.getStats(false).totalUtf16;
       let nextPos = this.selFocus;
       if (isCtrl) {
@@ -1020,6 +1277,9 @@ export class EditorSurface {
 
     if (e.key === 'ArrowUp' || e.key === 'ArrowDown') {
       e.preventDefault();
+      if (!e.shiftKey && !hasSel) {
+        this.expandColorMacroAroundCursor(this.selFocus);
+      }
       const down = e.key === 'ArrowDown';
       if (this.preferredX === null) {
         this.preferredX = this.engine.utf16ToXy(this.selFocus).x;
@@ -1042,6 +1302,9 @@ export class EditorSurface {
     if (e.key === 'End') {
       e.preventDefault();
       this.preferredX = null;
+      if (!e.shiftKey && !hasSel) {
+        this.expandColorMacroAroundCursor(this.selFocus);
+      }
       const stats = this.engine.getStats(false);
       let nextPos;
       if (isCtrl) {
@@ -1186,8 +1449,21 @@ export class EditorSurface {
     ctx.fillStyle = theme.bg;
     ctx.fillRect(0, 0, w, h);
 
-    // 2. Prepare visible rows from Rust WASM
+    // 2. Prepare visible rows + viewport-only spelling errors from Rust WASM
     const vp = this.engine.prepareViewport(Math.max(0, this.scrollTop - PADDING_TOP), h + PADDING_TOP, 4);
+    const spellEnabled = this.app.showSpellcheck !== false;
+    const spellErrors = spellEnabled ? this.engine.checkViewportSpelling() : [];
+    const spellByLine = new Map();
+    for (let k = 0; k < spellErrors.length; k++) {
+      const err = spellErrors[k];
+      let arr = spellByLine.get(err.docLine);
+      if (!arr) {
+        arr = [];
+        spellByLine.set(err.docLine, arr);
+      }
+      arr.push(err);
+    }
+
     const sel = this.getSelectionRange();
     const hasSel = sel.end > sel.start;
     const stats = this.engine.getStats(false);
@@ -1300,7 +1576,7 @@ export class EditorSurface {
         // 3c. Selection highlight rect
         let selSegStart = -1;
         let selSegEnd = -1;
-        if (hasSel && sel.end > segAbsStart && sel.start <= (sIdx + 1 === segCount ? lineEndWithNl : segAbsEnd)) {
+        if (hasSel && sel.end > segAbsStart && sel.start < (sIdx + 1 === segCount ? lineEndWithNl : segAbsEnd)) {
           selSegStart = Math.max(0, sel.start - segAbsStart);
           selSegEnd = Math.min(segStr.length, sel.end - segAbsStart);
           const x1 = TEXT_X_ORIGIN + this.measureTextVisualX(segStr, selSegStart);
@@ -1324,48 +1600,108 @@ export class EditorSurface {
               const spo = vp.spansBase + (spanOffset + spIdx) * 4;
               const spStart = vp.u32[spo];
               const spEnd = vp.u32[spo + 1];
-              if (spEnd <= segStart || spStart >= segEnd) continue;
+              const kind = vp.u32[spo + 2];
+              const rgb = vp.u32[spo + 3];
+
+              const isZeroWidthSwatch =
+                kind === TokenKind.ColorSwatchSlot &&
+                spStart === spEnd &&
+                spStart >= segStart &&
+                (spStart < segEnd || (spStart === segEnd && sIdx + 1 === segCount));
+
+              if (!isZeroWidthSwatch && (spEnd <= segStart || spStart >= segEnd)) continue;
 
               const locS = Math.max(spStart, segStart) - segStart;
               const locE = Math.min(spEnd, segEnd) - segStart;
-              if (locE <= locS) continue;
+              if (!isZeroWidthSwatch && locE <= locS) continue;
 
-              const kind = vp.u32[spo + 2];
-              const rgb = vp.u32[spo + 3];
-              const piece = segStr.slice(locS, locE);
               const px = TEXT_X_ORIGIN + this.measureTextVisualX(segStr, locS);
 
               if (kind === TokenKind.ColorSwatchSlot) {
-                const pw = Math.max(10, Math.min(13, lh - 9));
-                const py = Math.round(rowY + (lh - pw) * 0.5);
-                const sx = Math.round(px);
                 const hasHex = rgb !== 0xffffffff;
                 const hexStr = hasHex ? rgbToHex(rgb) : '';
-                if (hasHex) {
-                  ctx.fillStyle = hexStr;
-                  ctx.fillRect(sx, py, pw, pw);
-                  ctx.strokeStyle = 'rgba(255,255,255,0.45)';
+                const isHov =
+                  this.hoveredSwatch &&
+                  this.hoveredSwatch.docLine === docLine &&
+                  this.hoveredSwatch.colU16 === spStart;
+
+                if (isZeroWidthSwatch) {
+                  // Legacy 0-space [color=#ffffff] or incomplete [color=: draw non-obscuring bar BELOW "=" so it NEVER overlaps adjacent text
+                  const barW = Math.max(7, Math.round(this.charWidth - 1));
+                  const barH = 3;
+                  const bx = Math.round(px - this.charWidth + (this.charWidth - barW) * 0.5);
+                  const by = Math.round(rowY + lh - barH - 2);
+                  if (hasHex) {
+                    ctx.fillStyle = hexStr;
+                    ctx.fillRect(bx, by, barW, barH);
+                  } else {
+                    const grad = ctx.createLinearGradient(bx, by, bx + barW, by);
+                    grad.addColorStop(0, '#c9544d');
+                    grad.addColorStop(0.25, '#d9a441');
+                    grad.addColorStop(0.5, '#6b9e5b');
+                    grad.addColorStop(0.75, '#5282b8');
+                    grad.addColorStop(1, '#9d6bb5');
+                    ctx.fillStyle = grad;
+                    ctx.fillRect(bx, by, barW, barH);
+                  }
+                  ctx.strokeStyle = isHov ? '#ffffff' : 'rgba(128,128,128,0.7)';
                   ctx.lineWidth = 1;
-                  ctx.strokeRect(sx + 0.5, py + 0.5, pw - 1, pw - 1);
+                  ctx.strokeRect(bx + 0.5, by + 0.5, barW - 1, barH - 1);
+
+                  this.visibleSwatches.push({
+                    docLine,
+                    colU16: spStart,
+                    x: bx,
+                    y: by,
+                    w: barW,
+                    h: barH,
+                    hex: hexStr,
+                  });
                 } else {
-                  ctx.save();
-                  ctx.setLineDash([2, 2]);
-                  ctx.strokeStyle = theme.tokens[TokenKind.ColorTag];
-                  ctx.lineWidth = 1;
+                  // Symbol/cell-attached interactive swatch: keep strictly inside cellW when adjacent to non-space chars
+                  const cellW = this.charWidth;
+                  const nextCode = locS + 1 < segStr.length ? segStr.charCodeAt(locS + 1) : 0;
+                  const hasRightSpace = nextCode === 32 || nextCode === 9;
+                  const pw = hasRightSpace
+                    ? Math.max(8, Math.min(11, Math.round(cellW * 1.15), lh - 8))
+                    : Math.max(7, Math.min(Math.floor(cellW) - 1, lh - 9));
+                  const py = Math.round(rowY + (lh - pw) * 0.5);
+                  const sx = hasRightSpace
+                    ? Math.round(px + 1)
+                    : Math.round(px + (cellW - pw) * 0.5);
+
+                  if (hasHex) {
+                    ctx.fillStyle = hexStr;
+                    ctx.fillRect(sx, py, pw, pw);
+                  } else {
+                    const grad = ctx.createLinearGradient(sx, py, sx + pw, py + pw);
+                    grad.addColorStop(0, '#c9544d');
+                    grad.addColorStop(0.25, '#d9a441');
+                    grad.addColorStop(0.5, '#6b9e5b');
+                    grad.addColorStop(0.75, '#5282b8');
+                    grad.addColorStop(1, '#9d6bb5');
+                    ctx.fillStyle = grad;
+                    ctx.fillRect(sx, py, pw, pw);
+                  }
+
+                  ctx.strokeStyle = isHov ? '#ffffff' : 'rgba(255,255,255,0.65)';
+                  ctx.lineWidth = isHov ? 1.5 : 1;
                   ctx.strokeRect(sx + 0.5, py + 0.5, pw - 1, pw - 1);
-                  ctx.restore();
+
+                  this.visibleSwatches.push({
+                    docLine,
+                    colU16: spStart,
+                    x: sx,
+                    y: py,
+                    w: pw,
+                    h: pw,
+                    hex: hexStr,
+                  });
                 }
-                this.visibleSwatches.push({
-                  docLine,
-                  colU16: spStart,
-                  x: sx,
-                  y: py,
-                  w: pw,
-                  h: pw,
-                  hex: hexStr,
-                });
                 continue;
               }
+
+              const piece = segStr.slice(locS, locE);
 
               // Inline code subtle backdrop
               if (kind === TokenKind.InlineCode) {
@@ -1410,6 +1746,36 @@ export class EditorSurface {
               ctx.fillText(expandTabsForDraw(segStr), TEXT_X_ORIGIN, textCenterY);
               ctx.restore();
             }
+          }
+
+          // 3e. Wavy spellcheck underlines for misspelled words on this wrapped segment
+          const lineSpellErrs = spellByLine.get(docLine);
+          if (lineSpellErrs && lineSpellErrs.length > 0) {
+            ctx.save();
+            ctx.strokeStyle = '#d9534f';
+            ctx.lineWidth = 1.15;
+            const waveY = rowY + lh - 2.5;
+            for (let se = 0; se < lineSpellErrs.length; se++) {
+              const err = lineSpellErrs[se];
+              if (err.endU16 <= segStart || err.startU16 >= segEnd) continue;
+              const ws = Math.max(err.startU16, segStart) - segStart;
+              const we = Math.min(err.endU16, segEnd) - segStart;
+              if (we <= ws) continue;
+              const wx1 = TEXT_X_ORIGIN + this.measureTextVisualX(segStr, ws);
+              const wx2 = TEXT_X_ORIGIN + this.measureTextVisualX(segStr, we);
+              ctx.beginPath();
+              ctx.moveTo(wx1, waveY);
+              let up = true;
+              for (let x = wx1 + 3; x <= wx2; x += 3) {
+                ctx.lineTo(x, up ? waveY - 1.5 : waveY + 1);
+                up = !up;
+              }
+              if (wx2 > wx1 + 1) {
+                ctx.lineTo(wx2, waveY);
+              }
+              ctx.stroke();
+            }
+            ctx.restore();
           }
         }
 
@@ -1494,5 +1860,10 @@ export class EditorSurface {
 
     ctx.textAlign = 'left';
     ctx.restore();
+
+    // 6. Lockstep-sync sketch DOM widgets in the EXACT same frame & coordinates as Canvas2D text
+    if (this.app && this.app.sketchManager) {
+      this.app.sketchManager.syncViewport(this.scrollTop, this.scrollLeft, h, PADDING_TOP);
+    }
   }
 }

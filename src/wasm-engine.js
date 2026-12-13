@@ -47,7 +47,7 @@ export class RustWasmEngine {
 
   async init() {
     if (this.ready) return true;
-    const resp = await fetch('./src/wasm/engine.wasm');
+    const resp = await fetch('./src/wasm/engine.wasm', { cache: 'no-store' });
     if (!resp.ok) {
       throw new Error(`Failed to fetch ./src/wasm/engine.wasm: ${resp.status}`);
     }
@@ -331,6 +331,66 @@ export class RustWasmEngine {
         start: this.u32[o],
         end: this.u32[o + 1],
         lineIdx: this.u32[o + 2],
+      };
+    }
+    return out;
+  }
+
+  extractAlphaWordAt(u16Pos) {
+    if (!this.ready || typeof this.exports.wasm_extract_alpha_word_at !== 'function') {
+      return { word: '', start: u16Pos, end: u16Pos };
+    }
+    const byteLen = this.exports.wasm_extract_alpha_word_at(u16Pos >>> 0) >>> 0;
+    this._refreshViews();
+    const p = this.exports.wasm_get_pair_ptr() >> 2;
+    const start = this.i32[p];
+    const end = this.i32[p + 1];
+    const word = byteLen > 0 ? this._readStringFromPtr(this.exports.wasm_get_io_ptr(), byteLen) : '';
+    return { word, start, end };
+  }
+
+  checkWord(word) {
+    if (!this.ready || !word || typeof this.exports.wasm_spell_check_word !== 'function') return true;
+    const byteLen = this._writeStringToIo(word);
+    return this.exports.wasm_spell_check_word(byteLen >>> 0) === 1;
+  }
+
+  suggestWord(word, maxSuggestions = 5) {
+    if (!this.ready || !word || typeof this.exports.wasm_spell_suggest_word !== 'function') return [];
+    const byteLen = this._writeStringToIo(word);
+    const outLen = this.exports.wasm_spell_suggest_word(byteLen >>> 0, maxSuggestions >>> 0) >>> 0;
+    if (outLen === 0) return [];
+    const joined = this._readStringFromPtr(this.exports.wasm_get_io_ptr(), outLen);
+    return joined ? joined.split('\n').filter(Boolean) : [];
+  }
+
+  tabCompleteWord(word) {
+    if (!this.ready || !word || typeof this.exports.wasm_spell_tab_complete !== 'function') return '';
+    const byteLen = this._writeStringToIo(word);
+    const outLen = this.exports.wasm_spell_tab_complete(byteLen >>> 0) >>> 0;
+    if (outLen === 0) return '';
+    return this._readStringFromPtr(this.exports.wasm_get_io_ptr(), outLen) || '';
+  }
+
+  addCustomWord(word) {
+    if (!this.ready || !word || typeof this.exports.wasm_spell_add_custom_word !== 'function') return;
+    const byteLen = this._writeStringToIo(word);
+    this.exports.wasm_spell_add_custom_word(byteLen >>> 0);
+  }
+
+  checkViewportSpelling() {
+    if (!this.ready || typeof this.exports.wasm_spell_check_viewport_spans !== 'function') return [];
+    const count = this.exports.wasm_spell_check_viewport_spans() >>> 0;
+    if (count === 0) return [];
+    this._refreshViews();
+    const base = this.exports.wasm_get_spell_error_spans_ptr() >>> 2;
+    const out = new Array(count);
+    for (let i = 0; i < count; i++) {
+      const o = base + i * 3;
+      out[i] = {
+        docLine: this.u32[o],
+        startU16: this.u32[o + 1],
+        endU16: this.u32[o + 2],
       };
     }
     return out;

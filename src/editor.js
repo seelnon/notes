@@ -1,4 +1,5 @@
 import { renderStrokeToSvg } from './sketch.js';
+import { resolveThemeColorToken } from './theme-colors.js';
 
 /**
  * Caveman Notes - Editor Module
@@ -64,9 +65,13 @@ export class Editor {
     };
 
     const renderImageHtml = ({ id, url, alt, width, height, scale, align, isVaultImg }) => {
-      let imgStyle = `max-width: 100%; vertical-align: top; margin: 10px 5px;`;
+      let imgStyle = `max-width: 100%; vertical-align: top; margin: 10px 5px; object-fit: contain;`;
       if (scale) {
         imgStyle += ` width: ${scale}; height: auto;`;
+      } else if (width && height) {
+        const wNum = parseInt(width, 10);
+        const hNum = parseInt(height, 10);
+        imgStyle += ` width: ${width}; max-width: 100%; height: auto; aspect-ratio: ${wNum} / ${hNum};`;
       } else {
         imgStyle += ` width: ${width || 'auto'}; height: ${height || 'auto'};`;
       }
@@ -148,6 +153,86 @@ export class Editor {
       return placeholder;
     });
 
+    // Helper for rendering video / YouTube / iframe embeds safely
+    const mediaEmbedPlaceholders = [];
+    const sanitizeEmbedUrl = (raw) => {
+      const u = (raw || '').trim().replace(/^<|>$/g, '');
+      if (!u) return '';
+      if (/^(?:https?:\/\/|\/|\.\/|\.\.\/)/i.test(u)) return u;
+      // Support bare domains typed into [iframe example.com] by upgrading to https://
+      if (/^[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}(?:[/:?#]|$)/.test(u)) return `https://${u}`;
+      return '';
+    };
+    const renderVideoEmbed = (rawUrl, w, h) => {
+      const u = sanitizeEmbedUrl(rawUrl);
+      if (!u) return `<span class="preview-media-empty">[video url]</span>`;
+      const width = w ? `${w}${/^\d+$/.test(String(w)) ? 'px' : ''}` : 'auto';
+      const height = h ? `${h}${/^\d+$/.test(String(h)) ? 'px' : ''}` : 'auto';
+      const style = `max-width:100%; width: ${width}; height: ${height}; margin: 10px 5px; border: 1px solid var(--text-primary); vertical-align: top;`;
+
+      const ytMatch = u.match(/(?:https?:\/\/)?(?:www\.)?(?:youtube\.com\/watch\?v=|youtu\.be\/|youtube\.com\/embed\/|youtube\.com\/shorts\/)([a-zA-Z0-9_-]{11})/);
+      if (ytMatch) {
+        return `<iframe src="https://www.youtube.com/embed/${ytMatch[1]}" style="${style} aspect-ratio: 16/9;" frameborder="0" loading="lazy" referrerpolicy="no-referrer" allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture" allowfullscreen></iframe>`;
+      }
+      const vimeoMatch = u.match(/(?:https?:\/\/)?(?:www\.)?vimeo\.com\/(\d+)/);
+      if (vimeoMatch) {
+        return `<iframe src="https://player.vimeo.com/video/${vimeoMatch[1]}" style="${style} aspect-ratio: 16/9;" frameborder="0" loading="lazy" referrerpolicy="no-referrer" allowfullscreen></iframe>`;
+      }
+      const lower = u.toLowerCase();
+      const type = lower.includes('.webm') ? 'video/webm' : lower.includes('.ogg') || lower.includes('.ogv') ? 'video/ogg' : 'video/mp4';
+      return `<video controls loop muted playsinline crossorigin="anonymous" referrerpolicy="no-referrer" style="${style}"><source src="${u}" type="${type}">Your browser does not support the video tag.</video>`;
+    };
+    const renderIframeEmbed = (rawUrl, w, h) => {
+      const u = sanitizeEmbedUrl(rawUrl);
+      if (!u) return `<div class="preview-media-empty">[iframe url]</div>`;
+      const safeW = w ? (/^\d+$/.test(String(w)) ? `${w}px` : String(w)) : '100%';
+      const safeH = h ? (/^\d+$/.test(String(h)) ? `${h}px` : String(h)) : '480px';
+      const style = `width: ${safeW}; max-width: 100%; height: ${safeH}; border: 1px solid var(--text-primary); display: block; margin: 12px 0; background: var(--bg-main);`;
+      const escUrl = u.replace(/"/g, '&quot;');
+      return `<div class="preview-iframe-wrap"><iframe src="${escUrl}" style="${style}" loading="lazy" referrerpolicy="no-referrer" allowfullscreen></iframe></div>`;
+    };
+
+    // Bracket DSL media embeds: [img ...], [video ...], [iframe ...] (outside code blocks)
+    md = md.replace(/\[(img|video|iframe)(?:(?::|\s+)([^\]]*))?\]/gi, (match, kindRaw, bodyRaw) => {
+      const kind = kindRaw.toLowerCase();
+      const body = (bodyRaw || '').trim();
+      const parts = body ? body.split(/\s+/) : [];
+      const rawUrl = parts[0] || '';
+      const restParts = parts.slice(1);
+
+      let htmlSnippet = '';
+      if (kind === 'img') {
+        const cleanUrl = sanitizeEmbedUrl(rawUrl);
+        if (!cleanUrl) {
+          htmlSnippet = `<span class="preview-media-empty">[img url]</span>`;
+        } else {
+          const params = parseImageParams(restParts.join(' '));
+          htmlSnippet = renderImageHtml({
+            url: cleanUrl,
+            alt: params.altText || 'image',
+            isVaultImg: false,
+            ...params,
+          });
+        }
+      } else if (kind === 'video') {
+        const dims = restParts.filter((t) => /^\d+(?:px|%)?$/i.test(t));
+        htmlSnippet = renderVideoEmbed(rawUrl, dims[0] || null, dims[1] || null);
+      } else {
+        const dims = restParts.filter((t) => /^\d+(?:px|%|vh|vw)?$/i.test(t));
+        htmlSnippet = renderIframeEmbed(rawUrl, dims[0] || null, dims[1] || null);
+      }
+      const placeholder = `MEDIAEMBEDA${mediaEmbedPlaceholders.length}A`;
+      mediaEmbedPlaceholders.push({ placeholder, html: htmlSnippet, isBlock: kind === 'iframe' });
+      return kind === 'iframe' ? `\n\n${placeholder}\n\n` : placeholder;
+    });
+
+    // Also support Markdown-style ![iframe](url) or ![iframe 800 500](url)
+    md = md.replace(/!\[iframe(?:\s+(\d+(?:px|%)?))?(?:\s+(\d+(?:px|%)?))?\]\((.*?)\)/gi, (match, w, h, url) => {
+      const placeholder = `MEDIAEMBEDA${mediaEmbedPlaceholders.length}A`;
+      mediaEmbedPlaceholders.push({ placeholder, html: renderIframeEmbed(url, w, h), isBlock: true });
+      return `\n\n${placeholder}\n\n`;
+    });
+
     // Extract and hide math formulas
     const mathPlaceholders = [];
     
@@ -168,29 +253,16 @@ export class Editor {
       return placeholder;
     });
 
-    // Restore hidden code blocks safely
-    for (const block of tempBlocks) {
-      md = md.replace(block.placeholder, () => block.content);
-    }
-    
-    // Color Tag Processing in Markdown Preview:
-    // 1. Multi-line or single-line manual enclosures: <color=#hex>...</color> or [color=#hex]...[/color]
-    md = md.replace(/(?:\[|<)color\s*=\s*(?:#([0-9a-fA-F]{0,8}))?(?:\]|>)([\s\S]*?)(?:\[\/color\]|<\/color>)/gi, (match, hex, content) => {
-      const color = hex ? (hex.startsWith('#') ? hex : '#' + hex) : 'inherit';
-      return `<span class="preview-color-line" style="color: ${color} !important;"><span class="preview-color-swatch" style="background-color: ${color};"></span>${content}</span>`;
-    });
+    const restoreCodePlaceholders = (str) => {
+      let out = str;
+      for (const block of tempBlocks) {
+        if (out.includes(block.placeholder)) {
+          out = out.split(block.placeholder).join(block.content);
+        }
+      }
+      return out;
+    };
 
-    // 2. Unclosed single-line tags: automatically close at the end of the line (newline / enter)
-    md = md.replace(/(?:\[|<)color\s*=\s*(?:#([0-9a-fA-F]{0,8}))?(?:\]|>)([^\n]*)/gi, (match, hex, content) => {
-      const color = hex ? (hex.startsWith('#') ? hex : '#' + hex) : 'inherit';
-      return `<span class="preview-color-line" style="color: ${color} !important;"><span class="preview-color-swatch" style="background-color: ${color};"></span>${content}</span>`;
-    });
-
-    // Header explicit liner syntax: # Header [liner] or # Header [line]
-    md = md.replace(/^(#{1,6}\s+[^\n]*?)\s*(?:\[|<)(?:liner|line)(?:\]|>)\s*$/gim, '$1 <!-- HAS_LINER -->');
-
-    // Size Tag Processing in Markdown Preview:
-    // e.g. [size=20]text[/size] or [size=24px]text[/size] or [size=1.5em]text[/size]
     const parseSizeVal = (raw) => {
       if (!raw) return '1em';
       const clean = raw.trim().replace(/^['"]|['"]$/g, '').trim();
@@ -198,31 +270,90 @@ export class Editor {
       return clean;
     };
 
-    // 1. Multi-line or closed size tags: [size=20]...[/size] or <size=20>...</size>
-    md = md.replace(/(?:\[|<)size\s*=\s*['"]?([0-9a-zA-Z.%]+)['"]?\s*(?:\]|>)([\s\S]*?)(?:\[\/size\]|<\/size>)/gi, (match, val, content) => {
-      const sz = parseSizeVal(val);
-      return `<span class="preview-custom-size" style="font-size: ${sz} !important; line-height: inherit; display: inline;">${content}</span>`;
-    });
+    const applyInlineDslTags = (input, isInsideColor = false) => {
+      let out = input;
+      if (!isInsideColor) {
+        // 1. Single-line closed color tags (multiline ones are handled separately as block containers)
+        out = out.replace(
+          /(?:\[|<)color\s*=\s*(?:[□■]\s*)?(#[0-9a-fA-F]{3,8}|[a-zA-Z]+)?\s*(?:\]|>)([^\n]*?)(?:\[\/color\]|<\/color>)/gi,
+          (match, val, content) => {
+            const color = resolveThemeColorToken(val) || 'inherit';
+            return `<span class="preview-color-line" style="color: ${color} !important;"><span class="preview-color-swatch" style="background-color: ${color};"></span>${content}</span>`;
+          }
+        );
+      }
+      // 2. Unclosed single-line color tags: close automatically at newline
+      out = out.replace(
+        /(?:\[|<)color\s*=\s*(?:[□■]\s*)?(#[0-9a-fA-F]{3,8}|[a-zA-Z]+)?\s*(?:\]|>)([^\n]*)/gi,
+        (match, val, content) => {
+          const color = resolveThemeColorToken(val) || 'inherit';
+          return `<span class="preview-color-line" style="color: ${color} !important;"><span class="preview-color-swatch" style="background-color: ${color};"></span>${content}</span>`;
+        }
+      );
 
-    // 2. Unclosed single-line size tags: automatically close at the end of the line
-    md = md.replace(/(?:\[|<)size\s*=\s*['"]?([0-9a-zA-Z.%]+)['"]?\s*(?:\]|>)([^\n]*)/gi, (match, val, content) => {
-      const sz = parseSizeVal(val);
-      return `<span class="preview-custom-size" style="font-size: ${sz} !important; line-height: inherit; display: inline;">${content}</span>`;
-    });
+      // Header explicit liner syntax: # Header [liner] or # Header [line]
+      out = out.replace(/^(#{1,6}\s+[^\n]*?)\s*(?:\[|<)(?:liner|line)(?:\]|>)\s*$/gim, '$1 <!-- HAS_LINER -->');
 
-    // Underline Tag Processing: [u]...[/u] or [underline]...[/underline] or <u>...</u>
-    md = md.replace(/(?:\[|<)(?:u|underline)(?:\]|>)([\s\S]*?)(?:\[\/(?:u|underline)\]|<\/(?:u|underline)>)/gi, (match, content) => {
-      return `<span class="preview-u" style="text-decoration: underline !important; text-underline-offset: 3px;">${content}</span>`;
-    });
+      // Size tags
+      out = out.replace(
+        /(?:\[|<)size\s*=\s*['"]?([0-9a-zA-Z.%]+)['"]?\s*(?:\]|>)([\s\S]*?)(?:\[\/size\]|<\/size>)/gi,
+        (match, val, content) => {
+          const sz = parseSizeVal(val);
+          return `<span class="preview-custom-size" style="font-size: ${sz} !important; line-height: inherit; display: inline;">${content}</span>`;
+        }
+      );
+      out = out.replace(
+        /(?:\[|<)size\s*=\s*['"]?([0-9a-zA-Z.%]+)['"]?\s*(?:\]|>)([^\n]*)/gi,
+        (match, val, content) => {
+          const sz = parseSizeVal(val);
+          return `<span class="preview-custom-size" style="font-size: ${sz} !important; line-height: inherit; display: inline;">${content}</span>`;
+        }
+      );
 
-    // Explicit Liner / Line Divider Tag: [line] or [liner] or [divider]
-    md = md.replace(/(?:\[|<)(?:line|liner|divider)(?:\]|>)/gi, '<hr class="preview-liner" />');
+      // Underline Tag Processing
+      out = out.replace(
+        /(?:\[|<)(?:u|underline)(?:\]|>)([\s\S]*?)(?:\[\/(?:u|underline)\]|<\/(?:u|underline)>)/gi,
+        (match, content) => `<span class="preview-u" style="text-decoration: underline !important; text-underline-offset: 3px;">${content}</span>`
+      );
 
-    // 3. Remove stray closing tags if any remain
-    md = md.replace(/(?:\[\/color\]|<\/color>)/gi, '');
-    md = md.replace(/(?:\[\/size\]|<\/size>)/gi, '');
-    md = md.replace(/(?:\[\/(?:u|underline)\]|<\/(?:u|underline)>)/gi, '');
-    md = md.replace(/\[\/sketch\]/gi, '');
+      // Highlight ==text== Processing (Obsidian-style)
+      out = out.replace(
+        /==([^=\n][^\n]*?[^=\n]|[^=\n])==/g,
+        (match, content) => `<mark class="preview-highlight">${content}</mark>`
+      );
+
+      // Explicit Liner / Line Divider Tag
+      out = out.replace(/(?:\[|<)(?:line|liner|divider)(?:\]|>)/gi, '<hr class="preview-liner" />');
+
+      // Strip any stray closing tags
+      out = out.replace(/(?:\[\/color\]|<\/color>)/gi, '');
+      out = out.replace(/(?:\[\/size\]|<\/size>)/gi, '');
+      out = out.replace(/(?:\[\/(?:u|underline)\]|<\/(?:u|underline)>)/gi, '');
+      out = out.replace(/\[\/sketch\]/gi, '');
+      return out;
+    };
+
+    // Extract multiline closed [color=...]...[/color] BEFORE marked.parse so blank lines (\n\n) stay colored!
+    const colorBlockPlaceholders = [];
+    md = md.replace(
+      /(?:\[|<)color\s*=\s*(?:[□■]\s*)?(#[0-9a-fA-F]{3,8}|[a-zA-Z]+)?\s*(?:\]|>)((?:(?!(?:\[|<)color\s*=)[\s\S])*?)(?:\[\/color\]|<\/color>)/gi,
+      (match, val, rawContent) => {
+        if (!rawContent.includes('\n')) {
+          // Single-line closed color stays inline inside its parent paragraph/list
+          return match;
+        }
+        const color = resolveThemeColorToken(val) || 'inherit';
+        const cleanBody = rawContent.replace(/^\r?\n/, '');
+        const processedBody = restoreCodePlaceholders(applyInlineDslTags(cleanBody, true));
+        const placeholder = `COLORBLOCKA${colorBlockPlaceholders.length}A`;
+        colorBlockPlaceholders.push({ placeholder, color, markdownBody: processedBody });
+        return `\n\n${placeholder}\n\n`;
+      }
+    );
+
+    // Apply single-line & inline DSL tags, then restore code blocks before marked.parse
+    md = applyInlineDslTags(md, false);
+    md = restoreCodePlaceholders(md);
 
     // Extract and hide sketch blocks before Marked parses
     const sketchPlaceholders = [];
@@ -311,6 +442,23 @@ export class Editor {
       marked.setOptions({ renderer });
 
       let html = marked.parse(md);
+
+      // Restore multiline color blocks with nested marked rendering so blank lines (\n\n) stay colored
+      for (const cb of colorBlockPlaceholders) {
+        let innerHtml = marked.parse(cb.markdownBody);
+        const swatchHtml = `<span class="preview-color-swatch" style="background-color: ${cb.color};"></span>`;
+        if (/(<(?:p|h[1-6]|li|blockquote)(?:\s[^>]*)?>)/i.test(innerHtml)) {
+          innerHtml = innerHtml.replace(/(<(?:p|h[1-6]|li|blockquote)(?:\s[^>]*)?>)/i, `$1${swatchHtml}`);
+        } else {
+          innerHtml = `${swatchHtml}${innerHtml}`;
+        }
+        const wrapped = `<div class="preview-color-block" style="color: ${cb.color} !important;">${innerHtml}</div>`;
+        html = html.split(`<p>${cb.placeholder}</p>`).join(wrapped);
+        html = html.split(`<p>\n${cb.placeholder}\n</p>`).join(wrapped);
+        html = html.split(cb.placeholder).join(wrapped);
+      }
+
+      html = html.replace(/<table([\s\S]*?)<\/table>/gi, '<div class="preview-table-wrap"><table$1</table></div>');
       
       // Render and restore math blocks using KaTeX if available
       if (typeof katex !== 'undefined') {
@@ -344,6 +492,15 @@ export class Editor {
         html = html.split(`<p>${item.placeholder}</p>`).join(sketchHtml);
         html = html.split(`<p>\n${item.placeholder}\n</p>`).join(sketchHtml);
         html = html.split(item.placeholder).join(sketchHtml);
+      }
+
+      // Restore [img], [video], and [iframe] embeds cleanly without marked underscoring URLs
+      for (const m of mediaEmbedPlaceholders) {
+        if (m.isBlock) {
+          html = html.split(`<p>${m.placeholder}</p>`).join(m.html);
+          html = html.split(`<p>\n${m.placeholder}\n</p>`).join(m.html);
+        }
+        html = html.split(m.placeholder).join(m.html);
       }
       
       // Brutalist Hack: marked makes checkboxes 'disabled' by default. 

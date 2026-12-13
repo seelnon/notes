@@ -80,10 +80,60 @@
               <input type="text" id="note-title" placeholder="Untitled Note" />
             </div>
             <div class="toolbar-actions">
+              <button id="toggle-style-drawer" title="Toggle Text Styling Ribbon">Style</button>
               <button id="toggle-preview" title="Toggle Preview">View</button>
               <button id="canvas-mode-btn" title="Toggle Canvas">Canvas</button>
               <button id="delete-note" title="Delete Note">Delete</button>
               <button id="download-pdf-btn" title="Download as PDF">↓</button>
+            </div>
+          </div>
+          <div id="editor-style-drawer" class="editor-style-drawer" aria-hidden="true">
+            <div class="editor-style-drawer-inner">
+              <div class="drawer-group" aria-label="Paragraph and Headings">
+                <button type="button" class="drawer-btn" data-style-action="block" data-style-arg="p" title="Normal Paragraph (Clear block prefix)">P</button>
+                <button type="button" class="drawer-btn" data-style-action="block" data-style-arg="h1" title="Heading 1">H1</button>
+                <button type="button" class="drawer-btn" data-style-action="block" data-style-arg="h2" title="Heading 2">H2</button>
+                <button type="button" class="drawer-btn" data-style-action="block" data-style-arg="h3" title="Heading 3">H3</button>
+                <button type="button" class="drawer-btn" data-style-action="block" data-style-arg="ul" title="Bullet List">- List</button>
+                <button type="button" class="drawer-btn" data-style-action="block" data-style-arg="ol" title="Numbered List">1. List</button>
+                <button type="button" class="drawer-btn" data-style-action="block" data-style-arg="quote" title="Blockquote">❝ Quote</button>
+                <button type="button" class="drawer-btn" data-style-action="block" data-style-arg="task" title="Task Checkbox">☑ Task</button>
+                <button type="button" class="drawer-btn" data-style-action="liner" title="Toggle Underline Header ({liner})">Liner</button>
+              </div>
+              <div class="drawer-sep"></div>
+              <div class="drawer-group" aria-label="Text Formatting">
+                <button type="button" class="drawer-btn" data-style-action="bold" title="Bold (**text**)"><b>B</b></button>
+                <button type="button" class="drawer-btn" data-style-action="italic" title="Italic (*text*)"><i>I</i></button>
+                <button type="button" class="drawer-btn" data-style-action="strike" title="Strikethrough (~~text~~)"><s>S</s></button>
+                <button type="button" class="drawer-btn" data-style-action="underline" title="Underline ([u]text[/u])"><u>U</u></button>
+                <button type="button" class="drawer-btn" data-style-action="highlight" title="Highlight (==text==)">==Hi</button>
+                <button type="button" class="drawer-btn" data-style-action="code" title="Inline Code (`text`)">&lt;&gt;</button>
+                <button type="button" class="drawer-btn" data-style-action="link" title="Wikilink ([[Note]])">[[Link]]</button>
+                <button type="button" class="drawer-btn" data-style-action="clear-format" title="Clear Formatting">Clear</button>
+              </div>
+              <div class="drawer-sep"></div>
+              <div class="drawer-group" aria-label="Size and Color">
+                <select id="drawer-size-select" class="drawer-select" title="Apply Font Size Tag ([size=...])">
+                  <option value="">Size</option>
+                  <option value="11">11 px</option>
+                  <option value="13">13 px</option>
+                  <option value="16">16 px</option>
+                  <option value="20">20 px</option>
+                  <option value="24">24 px</option>
+                  <option value="32">32 px</option>
+                </select>
+                <div id="drawer-color-chips" class="drawer-color-chips"></div>
+                <button type="button" id="drawer-color-custom" class="drawer-btn" title="Pick Custom Color ([color=...])">Color...</button>
+              </div>
+              <div class="drawer-sep"></div>
+              <div class="drawer-group" aria-label="Insert Objects">
+                <button type="button" class="drawer-btn" data-style-action="img" title="Insert Image ([img url])">+Img</button>
+                <button type="button" class="drawer-btn" data-style-action="video" title="Insert Video ([video url])">+Video</button>
+                <button type="button" class="drawer-btn" data-style-action="iframe" title="Insert Website Iframe ([iframe url])">+Iframe</button>
+                <button type="button" class="drawer-btn" data-style-action="sketch" title="Insert Inline Sketch Canvas">+Sketch</button>
+                <button type="button" class="drawer-btn" data-style-action="math" title="Insert LaTeX Math ($$...$$)">Σ Math</button>
+                <button type="button" class="drawer-btn" data-style-action="hr" title="Insert Horizontal Rule (---)">― HR</button>
+              </div>
             </div>
           </div>
           <div class="split-view">
@@ -175,6 +225,10 @@
             <label class="checkbox-container" style="margin-top: 10px;">
               <input type="checkbox" id="show-editor-highlights-check" checked />
               <span>Show Syntax Highlights</span>
+            </label>
+            <label class="checkbox-container" style="margin-top: 8px;">
+              <input type="checkbox" id="show-spellcheck-check" checked />
+              <span>Show Spellcheck Underlines</span>
             </label>
           </div>
           <div class="control-group">

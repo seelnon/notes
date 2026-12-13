@@ -121,11 +121,14 @@ body {
   flex: 1;
   display: flex;
   overflow: hidden;
+  min-width: 0;
+  min-height: 0;
 }
 
 /* Sidebar */
 #sidebar {
   width: 256px;
+  flex-shrink: 0;
   background: var(--bg-main);
   border-right: var(--border-thick);
   display: flex;
@@ -718,6 +721,9 @@ body {
 /* Editor Container */
 #editor-container {
   flex: 1;
+  min-width: 0;
+  min-height: 0;
+  overflow: hidden;
   display: flex;
   flex-direction: column;
   background: var(--bg-workspace);
@@ -725,11 +731,16 @@ body {
 
 #toolbar {
   height: 40px;
+  flex-shrink: 0;
+  min-width: 0;
+  width: 100%;
+  max-width: 100%;
   border-bottom: var(--border-thick);
   background: var(--bg-main);
   display: flex;
   align-items: center;
   justify-content: space-between;
+  gap: 12px;
   padding: 0 24px;
 }
 
@@ -742,6 +753,7 @@ body {
   gap: 0;
   min-width: 0;
   flex: 1;
+  overflow: hidden;
 }
 
 .note-status input {
@@ -782,11 +794,15 @@ body {
   flex: 1;
   display: flex;
   overflow: hidden;
+  min-width: 0;
+  min-height: 0;
 }
 
 #editor-wrapper {
   display: flex;
   flex: 1;
+  min-width: 0;
+  min-height: 0;
   position: relative;
   overflow: hidden;
   background: #f0ede9; /* Warmer parchment-like grey */
@@ -799,6 +815,7 @@ body {
   height: 100%;
   display: block;
   z-index: 1;
+  background: #f0ede9;
 }
 
 #editor-input-proxy {
@@ -881,8 +898,16 @@ body {
 
 #preview {
   flex: 1;
+  min-width: 0;
+  min-height: 0;
+  width: 100%;
+  max-width: 100%;
+  box-sizing: border-box;
   padding: 32px 32px 50vh 32px;
   overflow-y: auto;
+  overflow-x: hidden;
+  overflow-wrap: break-word;
+  word-break: break-word;
   background: var(--bg-main);
   line-height: 1.6;
   font-family: var(--font-mono); /* Use mono font in preview as requested */
@@ -894,6 +919,8 @@ body {
 
 #canvas-panel {
   flex: 1;
+  min-width: 0;
+  min-height: 0;
   background: var(--bg-main);
   position: relative;
   display: flex;
@@ -1112,12 +1139,32 @@ button.btn-danger:hover {
   color: #f0f0f0;
   padding: 24px;
   border: 1px solid #000;
+  max-width: 100%;
+  width: 100%;
+  box-sizing: border-box;
   overflow-x: auto;
   margin-bottom: 24px;
   box-shadow: inset 4px 4px 10px rgba(0,0,0,0.8);
   position: relative;
   font-family: var(--font-mono);
   font-size: 0.9em;
+}
+
+#preview .katex-display {
+  max-width: 100%;
+  overflow-x: auto;
+  overflow-y: hidden;
+  padding: 4px 0;
+}
+
+.preview-table-wrap {
+  max-width: 100%;
+  overflow-x: auto;
+  margin-bottom: 24px;
+}
+
+.preview-table-wrap table {
+  margin-bottom: 0 !important;
 }
 
 #preview pre code {
@@ -1315,7 +1362,9 @@ button.btn-danger:hover {
 }
 
 #preview img {
-  max-width: 100%;
+  max-width: 100% !important;
+  max-height: 85vh;
+  object-fit: contain;
   border: 1px solid var(--text-primary);
   padding: 4px;
   background: var(--bg-secondary);
@@ -1330,7 +1379,8 @@ button.btn-danger:hover {
 }
 
 #preview video, #preview iframe {
-  max-width: 100%;
+  max-width: 100% !important;
+  height: auto;
   border: 1px solid var(--text-primary);
   display: inline-block;
   vertical-align: top;
@@ -2817,6 +2867,24 @@ body:not(.night-mode) .token.tag.editor-color-tag {
   color: inherit;
 }
 
+.preview-color-block {
+  color: inherit;
+}
+
+.preview-color-block > p,
+.preview-color-block > ul,
+.preview-color-block > ol,
+.preview-color-block > blockquote,
+.preview-color-block > h1,
+.preview-color-block > h2,
+.preview-color-block > h3,
+.preview-color-block > h4,
+.preview-color-block > h5,
+.preview-color-block > h6,
+.preview-color-block li {
+  color: inherit !important;
+}
+
 .preview-color-swatch {
   display: inline-block;
   width: 12px;
@@ -3105,15 +3173,15 @@ body:not(.night-mode) .token.tag.editor-color-tag {
 
 .sketch-scroll-pane {
   position: absolute;
-  top: 0;
-  left: 0;
+  inset: 0;
   width: 100%;
+  height: 100%;
   pointer-events: none;
-  will-change: transform;
 }
 
 .sketch-injection-row {
   position: absolute;
+  top: 0;
   left: 0;
   right: 0;
   width: 100%;
@@ -3125,6 +3193,7 @@ body:not(.night-mode) .token.tag.editor-color-tag {
   align-items: flex-start;
   z-index: 15;
   background: transparent;
+  will-change: transform;
 }
 
 .sketch-widget-card,
@@ -3162,11 +3231,12 @@ body:not(.night-mode) .token.tag.editor-color-tag {
   align-items: center;
   justify-content: space-between;
   width: 100%;
-  padding: 4px 8px;
+  min-height: 23px;
+  padding: 2px 6px;
   background: var(--bg-secondary, #2e2821);
   border-bottom: 1px solid var(--text-primary);
   font-family: var(--font-mono);
-  font-size: 11px;
+  font-size: 10px;
   font-weight: 700;
   color: var(--text-primary);
   box-sizing: border-box;
@@ -3389,8 +3459,8 @@ body:not(.night-mode) .token.tag.editor-color-tag {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 4px;
-  padding: 4px 6px;
+  gap: 2px 4px;
+  padding: 3px 5px;
   background: var(--bg-secondary, #2e2821);
   border-top: 1px solid var(--text-primary);
   width: 100%;
@@ -3407,7 +3477,7 @@ body:not(.night-mode) .token.tag.editor-color-tag {
 .sketch-palette-group {
   display: flex;
   align-items: center;
-  gap: 4px;
+  gap: 3px;
 }
 
 .sketch-tool-btn {
@@ -3415,9 +3485,10 @@ body:not(.night-mode) .token.tag.editor-color-tag {
   border: 1px solid transparent;
   color: var(--text-primary);
   font-family: var(--font-mono);
-  font-size: 10px;
+  font-size: 9.5px;
   font-weight: 700;
-  padding: 2px 6px;
+  padding: 1px 4px;
+  height: 18px;
   cursor: pointer;
   border-radius: 2px;
   transition: all 0.1s ease;
@@ -3444,8 +3515,8 @@ body:not(.night-mode) .token.tag.editor-color-tag {
 .sketch-size-btn {
   background: transparent;
   border: 1px solid transparent;
-  width: 18px;
-  height: 18px;
+  width: 16px;
+  height: 16px;
   display: flex;
   align-items: center;
   justify-content: center;
@@ -3483,8 +3554,8 @@ body:not(.night-mode) .token.tag.editor-color-tag {
 .dot-xl { width: 12px; height: 12px; }
 
 .sketch-swatch-chip {
-  width: 14px;
-  height: 14px;
+  width: 12px;
+  height: 12px;
   border: 1px solid rgba(0, 0, 0, 0.3);
   border-radius: 2px;
   cursor: pointer;
@@ -3918,6 +3989,217 @@ body:not(.night-mode) .token.tag.editor-color-tag {
 .night-mode .sketch-preview-svg {
   background-color: #241f1a;
 }
+
+/* Sliding Word-Style Text Styling Drawer */
+#toggle-style-drawer.active {
+  background: var(--text-primary);
+  color: var(--bg-main);
+}
+
+.editor-style-drawer {
+  flex-shrink: 0;
+  max-height: 0;
+  opacity: 0;
+  overflow: hidden;
+  background: var(--bg-secondary);
+  border-bottom: 0 solid var(--text-primary);
+  transition: max-height 0.18s ease, opacity 0.14s ease, border-bottom-width 0.14s ease;
+}
+
+.editor-style-drawer.open {
+  max-height: 120px;
+  opacity: 1;
+  border-bottom-width: 1px;
+}
+
+.editor-style-drawer.view-hidden {
+  display: none;
+}
+
+.editor-style-drawer-inner {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 16px;
+  box-sizing: border-box;
+}
+
+.drawer-group {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  flex-wrap: wrap;
+}
+
+.drawer-sep {
+  width: 1px;
+  height: 18px;
+  background: var(--text-primary);
+  opacity: 0.28;
+  margin: 0 3px;
+  flex-shrink: 0;
+}
+
+.drawer-btn {
+  height: 22px;
+  padding: 0 7px;
+  font-family: var(--font-mono);
+  font-size: 10px;
+  font-weight: 800;
+  background: var(--bg-main);
+  color: var(--text-primary);
+  border: 1px solid var(--text-primary);
+  cursor: pointer;
+  text-transform: none;
+  letter-spacing: 0;
+}
+
+.drawer-btn:hover {
+  background: var(--text-primary);
+  color: var(--bg-main);
+}
+
+.drawer-select {
+  height: 22px;
+  padding: 0 4px;
+  font-family: var(--font-mono);
+  font-size: 10px;
+  font-weight: 700;
+  background: var(--bg-main);
+  color: var(--text-primary);
+  border: 1px solid var(--text-primary);
+  outline: none;
+  cursor: pointer;
+}
+
+.drawer-color-chips {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  margin: 0 2px;
+}
+
+.drawer-color-chip {
+  width: 16px;
+  height: 16px;
+  min-width: 16px;
+  padding: 0;
+  border: 1px solid var(--text-primary);
+  cursor: pointer;
+  transition: transform 0.08s ease;
+}
+
+.drawer-color-chip:hover {
+  transform: scale(1.16);
+}
+
+/* Preview Highlight & Embed Helpers */
+.preview-highlight {
+  background: rgba(217, 164, 65, 0.35);
+  color: inherit;
+  padding: 0 3px;
+  border-radius: 2px;
+}
+
+.preview-iframe-wrap {
+  width: 100%;
+  max-width: 100%;
+  margin: 12px 0;
+}
+
+.preview-media-empty {
+  display: inline-block;
+  padding: 2px 6px;
+  font-family: var(--font-mono);
+  font-size: 11px;
+  border: 1px dashed var(--text-primary);
+  opacity: 0.65;
+}
+
+/* Editor Right-Click Context Menu & Categorized Cascading Submenus */
+.editor-context-menu {
+  min-width: 215px;
+  max-width: 270px;
+}
+
+.brutalist-context-divider {
+  height: 1px;
+  margin: 4px 8px;
+  border-bottom: 1px dashed rgba(0, 0, 0, 0.2);
+}
+
+.brutalist-submenu-anchor {
+  position: relative;
+}
+
+.brutalist-submenu-anchor.open > .brutalist-context-item.has-submenu {
+  background: var(--text-primary);
+  color: var(--bg-main);
+}
+
+.context-submenu-arrow {
+  margin-left: auto;
+  font-size: 13px;
+  font-weight: 800;
+  line-height: 1;
+  opacity: 0.7;
+}
+
+.brutalist-context-submenu {
+  display: none;
+  position: fixed;
+  z-index: 3010;
+  min-width: 195px;
+  max-width: 245px;
+}
+
+.brutalist-submenu-anchor.open > .brutalist-context-submenu {
+  display: flex;
+}
+
+.context-color-row {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  padding: 5px 12px;
+}
+
+.context-color-chip {
+  width: 15px;
+  height: 15px;
+  min-width: 15px;
+  padding: 0;
+  border: 1px solid var(--text-primary);
+  cursor: pointer;
+}
+
+.context-color-chip:hover {
+  transform: scale(1.18);
+}
+
+.brutalist-context-item.muted,
+.brutalist-context-item.disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+
+.brutalist-context-item.muted:hover,
+.brutalist-context-item.disabled:hover {
+  background: transparent;
+  color: var(--text-primary);
+}
+
+.brutalist-context-footer-hint {
+  margin-top: 4px;
+  padding: 4px 12px 3px 12px;
+  border-top: 1px dashed rgba(0, 0, 0, 0.18);
+  font-size: 9px;
+  opacity: 0.55;
+  text-transform: uppercase;
+  letter-spacing: 0.4px;
+}
+
 
 
 

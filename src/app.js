@@ -9,6 +9,9 @@ import { EditorSurface } from './editor-surface.js';
 import { TreeManager } from './tree-manager.js';
 import { VaultIOManager } from './vault-io.js';
 import { migrateLegacyNote, scopePreviewStyles } from './note-migration.js';
+import { SWATCH_SLOT_CHAR, resolveThemeColorToken } from './theme-colors.js';
+import { StyleDrawer } from './style-drawer.js';
+import { EditorContextMenu } from './editor-context-menu.js';
 
 class CavemanApp {
   constructor() {
@@ -24,6 +27,8 @@ class CavemanApp {
     this.sketchManager = new SketchManager(this);
     this.treeManager = new TreeManager(this);
     this.vaultIO = new VaultIOManager(this);
+    this.styleDrawer = new StyleDrawer(this);
+    this.editorContextMenu = new EditorContextMenu(this);
 
     this.notes = [];
     this.publicNotes = [];
@@ -98,6 +103,8 @@ class CavemanApp {
     );
     this.activeContextMenu = null;
     this.activePopover = null;
+    this.previewJumpBuffer = '';
+    this.previewJumpTimer = null;
     this.renamingFolder = null;
     this.renamingNoteId = null;
     this.lastFolderClick = { time: 0, path: null };
@@ -105,6 +112,7 @@ class CavemanApp {
     this.FAST_DBL_CLICK_THRESHOLD = 250;
     this.dblClickRenaming = localStorage.getItem('caveman-dbl-click-rename') !== 'false';
     this.showEditorHighlights = localStorage.getItem('caveman-show-editor-highlights') !== 'false';
+    this.showSpellcheck = localStorage.getItem('caveman-spellcheck') !== 'false';
 
     const allFolderColors = this.getFolderColorPalette().map((c) => c.toLowerCase());
     const savedColorFilter = localStorage.getItem('caveman-folder-color-filter');
@@ -187,6 +195,14 @@ class CavemanApp {
       this.updatePrismTheme();
 
       await this.wasmEngine.init();
+      try {
+        const savedDict = JSON.parse(localStorage.getItem('caveman-custom-dict') || '[]');
+        if (Array.isArray(savedDict)) {
+          savedDict.forEach((w) => {
+            if (typeof w === 'string' && w.trim()) this.wasmEngine.addCustomWord(w.trim());
+          });
+        }
+      } catch (_) {}
       await this.vault.init();
 
       this.editorSurface.onChange = () => this.handleEditorChange();
@@ -212,6 +228,11 @@ class CavemanApp {
       this.showHighlightsCheck = document.getElementById('show-editor-highlights-check');
       if (this.showHighlightsCheck) {
         this.showHighlightsCheck.checked = this.showEditorHighlights;
+      }
+
+      this.showSpellcheckCheck = document.getElementById('show-spellcheck-check');
+      if (this.showSpellcheckCheck) {
+        this.showSpellcheckCheck.checked = this.showSpellcheck;
       }
 
       this.nativeEngineCheck = document.getElementById('native-engine-check');
@@ -289,6 +310,14 @@ class CavemanApp {
       this.showHighlightsCheck.addEventListener('change', () => {
         this.showEditorHighlights = this.showHighlightsCheck.checked;
         localStorage.setItem('caveman-show-editor-highlights', this.showEditorHighlights);
+        if (this.editorSurface) this.editorSurface.requestRender();
+      });
+    }
+
+    if (this.showSpellcheckCheck) {
+      this.showSpellcheckCheck.addEventListener('change', () => {
+        this.showSpellcheck = this.showSpellcheckCheck.checked;
+        localStorage.setItem('caveman-spellcheck', this.showSpellcheck);
         if (this.editorSurface) this.editorSurface.requestRender();
       });
     }
@@ -469,6 +498,7 @@ class CavemanApp {
       const keyLower = e.key ? e.key.toLowerCase() : '';
 
       if (e.key === 'Escape') {
+        this.resetPreviewJump();
         if (this.activeContextMenu) this.closeContextMenu();
         this.closeOverlays();
         this.graphModule.close();
@@ -476,6 +506,31 @@ class CavemanApp {
           this.hideSearch();
         }
         return;
+      }
+
+      // View/Preview mode: Piano-number percentage scrolling (e.g. 8 -> 8%, 83 -> 83%, 111 -> 100%)
+      if (this.viewMode === 'preview' && !isCtrlOrMeta && !e.altKey) {
+        const ae = document.activeElement;
+        const tag = ae ? ae.tagName : '';
+        const isEditable =
+          (ae && ae.isContentEditable) || tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT';
+        const overlayOpen =
+          (this.viewMenu && !this.viewMenu.classList.contains('hidden')) ||
+          (this.dbMenu && !this.dbMenu.classList.contains('hidden')) ||
+          (this.graphMenu && !this.graphMenu.classList.contains('hidden'));
+
+        if (!isEditable && !overlayOpen && !this.activeContextMenu && !this.activePopover) {
+          if (/^[0-9]$/.test(e.key)) {
+            e.preventDefault();
+            this.handlePreviewDigitKey(e.key);
+            return;
+          }
+          if (e.key === 'Enter' && this.previewJumpBuffer.length > 0) {
+            e.preventDefault();
+            this.commitPreviewDigitJump();
+            return;
+          }
+        }
       }
 
       if (isCtrlOrMeta && (keyLower === 'p' || e.key === ']')) {
@@ -950,6 +1005,12 @@ class CavemanApp {
     let posY = Math.min(e.clientY, window.innerHeight - menuRect.height - 8);
     menu.style.left = `${Math.max(8, posX)}px`;
     menu.style.top = `${Math.max(8, posY)}px`;
+  }
+
+  openEditorContextMenu(e, clickU16) {
+    if (this.editorContextMenu) {
+      this.editorContextMenu.open(e, clickU16);
+    }
   }
 
   // --- Note Lifecycle ---
@@ -1540,7 +1601,51 @@ class CavemanApp {
     });
   }
 
+  resetPreviewJump() {
+    if (this.previewJumpTimer) {
+      clearTimeout(this.previewJumpTimer);
+      this.previewJumpTimer = null;
+    }
+    this.previewJumpBuffer = '';
+  }
+
+  handlePreviewDigitKey(digit) {
+    if (this.previewJumpTimer) {
+      clearTimeout(this.previewJumpTimer);
+      this.previewJumpTimer = null;
+    }
+    this.previewJumpBuffer += digit;
+
+    if (this.previewJumpBuffer.length >= 3) {
+      this.commitPreviewDigitJump();
+      return;
+    }
+
+    this.previewJumpTimer = setTimeout(() => {
+      this.commitPreviewDigitJump();
+    }, 320);
+  }
+
+  commitPreviewDigitJump() {
+    if (!this.previewJumpBuffer) {
+      this.resetPreviewJump();
+      return;
+    }
+    const rawVal = parseInt(this.previewJumpBuffer, 10);
+    const pct = Number.isFinite(rawVal) ? Math.max(0, Math.min(100, rawVal)) : 0;
+    this.resetPreviewJump();
+    this.scrollPreviewToPercent(pct);
+  }
+
+  scrollPreviewToPercent(pct) {
+    if (!this.previewEl) return;
+    const maxScroll = Math.max(0, this.previewEl.scrollHeight - this.previewEl.clientHeight);
+    const targetTop = Math.round((maxScroll * pct) / 100);
+    this.previewEl.scrollTo({ top: targetTop, behavior: 'smooth' });
+  }
+
   switchView(mode) {
+    this.resetPreviewJump();
     if (this.colorPicker) this.colorPicker.close();
     if (this.viewMode === mode && this.currentNote?.lastViewMode === mode) {
       if (mode === 'editor' && this.editorSurface) {
@@ -1564,6 +1669,10 @@ class CavemanApp {
     this.editorWrapper.classList.add('hidden');
     this.previewEl.classList.add('hidden');
     this.canvasPanel.classList.add('hidden');
+
+    if (this.styleDrawer) {
+      this.styleDrawer.onViewModeChange(mode);
+    }
 
     this.togglePreviewBtn.classList.remove('active');
     this.canvasModeBtn.classList.remove('active');
@@ -1828,14 +1937,15 @@ class CavemanApp {
     this.updateSearchUI();
   }
 
-  // --- Inline [color=#hex] Macro Color Picker ---
-  openColorPickerForMacro(targetLineIdx, anchorRectOrEl, initialHex = '') {
+  // --- Inline [color=□ #hex] Macro Color Picker ---
+  openColorPickerForMacro(targetLineIdx, anchorRectOrEl, initialHex = '', targetColU16 = null) {
     if (!this.colorPicker || !this.wasmEngine.ready || !this.editorSurface) return;
 
     const targetIdx = typeof targetLineIdx === 'number' ? targetLineIdx : 0;
+    const resolvedInit = resolveThemeColorToken(initialHex) || initialHex;
     const startColor =
-      initialHex && initialHex.length >= 4
-        ? (initialHex.startsWith('#') ? initialHex : '#' + initialHex)
+      resolvedInit && resolvedInit.length >= 4
+        ? (resolvedInit.startsWith('#') ? resolvedInit : '#' + resolvedInit)
         : (this.isNightMode ? '#a18a5e' : '#141414');
 
     const anchorRect =
@@ -1844,7 +1954,7 @@ class CavemanApp {
         : anchorRectOrEl;
 
     const lockedScrollTop = this.editorSurface.scrollTop;
-    const tagRegex = /(\[|<)color(?:\s*=\s*|\s+)?(?:#[0-9a-fA-F]*)?(\]|>)?/i;
+    const tagRegex = /(\[|<)color\s*=\s*(?:[□■]\s*)?(?:#[0-9a-fA-F]*|[a-zA-Z]+)?\s*(\]|>)?/gi;
 
     this.colorPicker.open({
       anchorEl: this.editorSurface.canvas,
@@ -1856,12 +1966,14 @@ class CavemanApp {
         let lIdx = targetIdx;
         let lineText = lIdx >= 0 && lIdx < totalLines ? this.wasmEngine.getLineText(lIdx) : '';
 
+        tagRegex.lastIndex = 0;
         if (!tagRegex.test(lineText)) {
           lIdx = -1;
           for (let d = 1; d <= 2; d++) {
             for (const cand of [targetIdx - d, targetIdx + d]) {
               if (cand >= 0 && cand < totalLines) {
                 const candidateLine = this.wasmEngine.getLineText(cand);
+                tagRegex.lastIndex = 0;
                 if (tagRegex.test(candidateLine)) {
                   lIdx = cand;
                   lineText = candidateLine;
@@ -1874,20 +1986,33 @@ class CavemanApp {
         }
         if (lIdx === -1) return;
 
-        const m = lineText.match(tagRegex);
-        if (!m) return;
+        tagRegex.lastIndex = 0;
+        const matches = [...lineText.matchAll(tagRegex)];
+        if (matches.length === 0) return;
 
-        const openChar = m[1];
+        let chosen = matches[0];
+        if (typeof targetColU16 === 'number' && matches.length > 1) {
+          let bestDist = Infinity;
+          for (const candidate of matches) {
+            const dist = Math.abs((candidate.index + 7) - targetColU16);
+            if (dist < bestDist) {
+              bestDist = dist;
+              chosen = candidate;
+            }
+          }
+        }
+
+        const openChar = chosen[1];
         const closeChar = openChar === '<' ? '>' : ']';
         const cleanHex = selectedHex.replace(/^#/, '').toLowerCase();
-        const newTag = `${openChar}color=  #${cleanHex}${closeChar}`;
-        if (m[0] === newTag) return;
+        const newTag = `${openChar}color=${SWATCH_SLOT_CHAR} #${cleanHex}${closeChar}`;
+        if (chosen[0] === newTag) return;
 
         const savedSel = this.editorSurface.getSelectionRange();
         const lineStart = this.wasmEngine.lineColToUtf16(lIdx, 0);
-        const startU16 = lineStart + m.index;
-        const endU16 = startU16 + m[0].length;
-        const lenDelta = newTag.length - m[0].length;
+        const startU16 = lineStart + chosen.index;
+        const endU16 = startU16 + chosen[0].length;
+        const lenDelta = newTag.length - chosen[0].length;
         const nextFocus =
           savedSel.focus > endU16
             ? savedSel.focus + lenDelta

@@ -50,6 +50,10 @@ body.night-mode #editor-wrapper {
   background: var(--bg-workspace);
 }
 
+body.night-mode #editor-canvas {
+  background: var(--bg-workspace);
+}
+
 body.night-mode #preview {
   background: #241f1a;
   color: #a18a5e;
@@ -360,5 +364,57 @@ body.night-mode .brutalist-context-item.danger:hover {
   background: #ff5555;
   color: #14110e;
 }
+
+body.night-mode #toggle-style-drawer.active {
+  background: #a18a5e;
+  color: #1c1814;
+}
+
+body.night-mode .editor-style-drawer {
+  background: #221d17;
+  border-bottom-color: #4a3e34;
+}
+
+body.night-mode .drawer-btn,
+body.night-mode .drawer-select,
+body.night-mode .context-style-btn {
+  background: #1c1814;
+  color: #a18a5e;
+  border-color: #5a4b3a;
+}
+
+body.night-mode .drawer-btn:hover,
+body.night-mode .context-style-btn:hover {
+  background: #a18a5e;
+  color: #1c1814;
+}
+
+body.night-mode .drawer-color-chip {
+  border-color: #5a4b3a;
+}
+
+body.night-mode .brutalist-context-divider {
+  border-bottom-color: rgba(161, 138, 94, 0.25);
+}
+
+body.night-mode .brutalist-submenu-anchor.open > .brutalist-context-item.has-submenu {
+  background: #a18a5e;
+  color: #14110e;
+}
+
+body.night-mode .context-color-chip {
+  border-color: #5a4b3a;
+}
+
+body.night-mode .preview-highlight {
+  background: rgba(217, 164, 65, 0.28);
+  color: #f3e4c3;
+}
+
+body.night-mode .brutalist-context-footer-hint {
+  border-top-color: rgba(161, 138, 94, 0.25);
+  color: #a18a5e;
+}
+
 
 

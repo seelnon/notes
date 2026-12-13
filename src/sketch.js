@@ -506,11 +506,15 @@ export class SketchManager {
     if (!pane) {
       pane = document.createElement('div');
       pane.className = 'sketch-scroll-pane';
-      pane.style.transform = 'translate3d(0, 0, 0)';
-      pane.style.willChange = 'transform';
       this.container.appendChild(pane);
     }
+    pane.style.transform = 'none';
+    pane.style.willChange = 'auto';
     this.scrollPane = pane;
+    this.paddingTop = 32;
+    this.lastScrollTop = 0;
+    this.lastScrollLeft = 0;
+    this.lastViewHeight = 800;
   }
 
   getThemeBgColor() {
@@ -597,19 +601,24 @@ export class SketchManager {
       return;
     }
 
-    const activeSketchIds = new Set();
+    this.paddingTop = paddingTop;
+    const activeKeys = new Set();
+    const seenCounts = new Map();
 
     for (let i = 0; i < anchors.length; i++) {
       const anchor = anchors[i];
       const parsed = this.parseSketchTag(anchor.text);
       const sketchId = (parsed && parsed.id) || anchor.id || `sk-line-${anchor.docLine}`;
+      const occ = seenCounts.get(sketchId) || 0;
+      seenCounts.set(sketchId, occ + 1);
+      const instanceKey = occ === 0 ? sketchId : `${sketchId}#${occ}`;
+
       const width = parsed ? parsed.width : anchor.width || 300;
       const height = parsed ? parsed.height : anchor.height || 300;
-      const topPos = paddingTop + anchor.lineBottomY;
 
-      activeSketchIds.add(sketchId);
+      activeKeys.add(instanceKey);
 
-      let widget = this.widgets.get(sketchId);
+      let widget = this.widgets.get(instanceKey);
       if (!widget) {
         const initialData = this.getSketchData(sketchId) || {
           id: sketchId,
@@ -619,7 +628,7 @@ export class SketchManager {
           strokes: []
         };
         widget = new SketchWidget(this, sketchId, width, height, initialData);
-        this.widgets.set(sketchId, widget);
+        this.widgets.set(instanceKey, widget);
         this.scrollPane.appendChild(widget.el);
       } else {
         widget.updateDimensions(width, height);
@@ -635,17 +644,20 @@ export class SketchManager {
         }
       }
 
-      widget.setPosition(topPos);
+      widget.docLine = anchor.docLine;
+      widget.lineBottomY = anchor.lineBottomY;
     }
 
     // Destroy DOM widgets whose anchor was removed or hidden inside a collapsed fold
-    for (const [id, widget] of this.widgets.entries()) {
-      if (!activeSketchIds.has(id)) {
+    for (const [key, widget] of this.widgets.entries()) {
+      if (!activeKeys.has(key)) {
         if (this.activeWidget === widget) this.activeWidget = null;
         widget.destroy();
-        this.widgets.delete(id);
+        this.widgets.delete(key);
       }
     }
+
+    this.syncViewport(this.lastScrollTop, this.lastScrollLeft, this.lastViewHeight, this.paddingTop);
   }
 
   deactivateAllExcept(activeWidget) {
@@ -683,10 +695,34 @@ export class SketchManager {
     }
   }
 
-  syncScroll(scrollTop, scrollLeft) {
-    if (this.scrollPane) {
-      this.scrollPane.style.transform = `translate3d(${-scrollLeft}px, ${-scrollTop}px, 0)`;
+  syncViewport(scrollTop, scrollLeft, viewHeight = this.lastViewHeight || 800, paddingTop = this.paddingTop || 32) {
+    this.lastScrollTop = scrollTop;
+    this.lastScrollLeft = scrollLeft;
+    this.lastViewHeight = viewHeight;
+    this.paddingTop = paddingTop;
+
+    const minScreenY = -120;
+    const maxScreenY = viewHeight + 120;
+    const tx = -Math.round(scrollLeft);
+
+    for (const widget of this.widgets.values()) {
+      const screenY = Math.round(paddingTop + (widget.lineBottomY || 0) - scrollTop + 4);
+      const totalH = (widget.height || 300) + 74;
+      if (screenY + totalH < minScreenY || screenY > maxScreenY) {
+        if (widget.el.style.display !== 'none') {
+          widget.el.style.display = 'none';
+        }
+      } else {
+        if (widget.el.style.display !== 'flex') {
+          widget.el.style.display = 'flex';
+        }
+        widget.el.style.transform = `translate3d(${tx}px, ${screenY}px, 0)`;
+      }
     }
+  }
+
+  syncScroll(scrollTop, scrollLeft) {
+    this.syncViewport(scrollTop, scrollLeft, this.lastViewHeight || 800, this.paddingTop || 32);
   }
 
   renderSVGString(width, height, strokes, isNightMode, customBg) {
@@ -757,7 +793,8 @@ export class SketchWidget {
     // so no click or caret can ever bleed through into the textarea opening!
     this.el = document.createElement('div');
     this.el.className = 'sketch-injection-row';
-    this.el.style.height = `${this.height + 74}px`;
+    this.el.style.top = '0px';
+    this.el.style.height = 'auto';
 
     // Inner card widget containing the canvas, header, toolbar and popover
     this.card = document.createElement('div');
@@ -928,14 +965,14 @@ export class SketchWidget {
   }
 
   setPosition(top) {
-    this.el.style.top = `${top}px`;
+    this.el.style.top = '0px';
+    this.el.style.transform = `translate3d(0px, ${Math.round(top)}px, 0)`;
   }
 
   updateDimensions(width, height) {
     if (this.width === width && this.height === height) return;
     this.width = width;
     this.height = height;
-    this.el.style.height = `${this.height + 74}px`;
     if (this.card) {
       this.card.style.width = `${this.width + 4}px`;
     }

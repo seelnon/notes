@@ -3,6 +3,8 @@
  * Zero-dependency, lightweight, standalone color picker
  */
 
+import { THEME_COLOR_PRESETS } from './theme-colors.js';
+
 export class ColorPicker {
   constructor(options = {}) {
     this.container = options.container || document.body;
@@ -13,11 +15,7 @@ export class ColorPicker {
     this.onClose = null;
     this.anchorEl = null;
 
-    this.presets = [
-      '#141414', '#ffffff', '#a18a5e', '#f0ede9',
-      '#e06c75', '#ff7b72', '#d19a66', '#e5c07b',
-      '#98c379', '#56b6c2', '#61afef', '#c678dd'
-    ];
+    this.presets = THEME_COLOR_PRESETS.map((p) => p.hex);
 
     this.initDOM();
     this.bindEvents();

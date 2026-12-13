@@ -2,12 +2,14 @@ pub mod layout;
 pub mod lexer;
 pub mod rope;
 pub mod search;
+pub mod spell;
 pub mod undo;
 
 use layout::{compute_wrap_segments, LayoutEngine, WrapSegment};
-use lexer::{tokenize_visible_line, unpack_state, CodeLang, IncrementalLexer, TokenSpan};
+use lexer::{tokenize_visible_line, unpack_state, CodeLang, IncrementalLexer, TokenKind, TokenSpan};
 use rope::Rope;
 use search::{search_rope, SearchMatch};
+use spell::{should_spellcheck_prose_word, SpellChecker};
 use undo::{EditDelta, UndoStack};
 
 #[repr(C)]
@@ -67,6 +69,8 @@ struct Engine {
     sketch_anchors: Vec<SketchAnchor>,
     sketch_text_buf: Vec<u8>,
     search_matches: Vec<SearchMatch>,
+    spell: SpellChecker,
+    spell_error_spans: Vec<u32>, // packed triples: [doc_line, start_u16, end_u16]
     folded_headers_buf: Vec<u32>,
     out_pair: [i32; 8],
     stats: EngineStats,
@@ -90,6 +94,8 @@ impl Engine {
             sketch_anchors: Vec::with_capacity(32),
             sketch_text_buf: Vec::with_capacity(2048),
             search_matches: Vec::with_capacity(1024),
+            spell: SpellChecker::new(),
+            spell_error_spans: Vec::with_capacity(512),
             folded_headers_buf: Vec::with_capacity(64),
             out_pair: [0; 8],
             stats: EngineStats::default(),
@@ -268,6 +274,11 @@ pub extern "C" fn wasm_get_search_matches_ptr() -> *const SearchMatch {
 #[no_mangle]
 pub extern "C" fn wasm_get_folded_headers_ptr() -> *const u32 {
     engine().folded_headers_buf.as_ptr()
+}
+
+#[no_mangle]
+pub extern "C" fn wasm_get_spell_error_spans_ptr() -> *const u32 {
+    engine().spell_error_spans.as_ptr()
 }
 
 #[no_mangle]
@@ -938,6 +949,220 @@ pub extern "C" fn wasm_select_line_at(u16_pos: u32) {
     eng.out_pair[1] = end as i32;
 }
 
+#[no_mangle]
+pub extern "C" fn wasm_extract_alpha_word_at(u16_pos: u32) -> u32 {
+    let eng = engine();
+    let total_u16 = eng.rope.utf16_len();
+    let clamped = (u16_pos as usize).min(total_u16);
+    let (line_idx, col_u16) = eng.rope.utf16_to_line_col(clamped);
+    let mut line_buf = String::with_capacity(128);
+    eng.rope.read_line_into(line_idx, &mut line_buf);
+    let line_start = eng.rope.line_to_utf16(line_idx);
+    let chars: Vec<char> = line_buf.chars().collect();
+    if chars.is_empty() {
+        eng.out_pair[0] = line_start as i32;
+        eng.out_pair[1] = line_start as i32;
+        return 0;
+    }
+    let mut u16_offsets = Vec::with_capacity(chars.len() + 1);
+    let mut acc = 0usize;
+    for ch in &chars {
+        u16_offsets.push(acc);
+        acc += ch.len_utf16();
+    }
+    u16_offsets.push(acc);
+
+    let is_alpha_word = |c: char| c.is_ascii_alphabetic() || c == '\'' || c == '’';
+    let mut ci = u16_offsets.partition_point(|&u| u < col_u16);
+    if ci >= chars.len() {
+        ci = chars.len() - 1;
+    }
+    if !is_alpha_word(chars[ci]) && ci > 0 && col_u16 == u16_offsets[ci] && is_alpha_word(chars[ci - 1]) {
+        ci -= 1;
+    }
+    if !is_alpha_word(chars[ci]) {
+        eng.out_pair[0] = clamped as i32;
+        eng.out_pair[1] = clamped as i32;
+        return 0;
+    }
+
+    let mut s = ci;
+    let mut e = ci + 1;
+    while s > 0 && is_alpha_word(chars[s - 1]) {
+        s -= 1;
+    }
+    while e < chars.len() && is_alpha_word(chars[e]) {
+        e += 1;
+    }
+    while s < e && (chars[s] == '\'' || chars[s] == '’') {
+        s += 1;
+    }
+    while e > s && (chars[e - 1] == '\'' || chars[e - 1] == '’') {
+        e -= 1;
+    }
+    if e <= s {
+        eng.out_pair[0] = clamped as i32;
+        eng.out_pair[1] = clamped as i32;
+        return 0;
+    }
+
+    let mut word = String::new();
+    for ch in &chars[s..e] {
+        word.push(*ch);
+    }
+    eng.out_pair[0] = (line_start + u16_offsets[s]) as i32;
+    eng.out_pair[1] = (line_start + u16_offsets[e]) as i32;
+
+    let wb = word.as_bytes();
+    if eng.io_buf.len() < wb.len() {
+        eng.io_buf.resize(wb.len() + 16, 0);
+    }
+    eng.io_buf[..wb.len()].copy_from_slice(wb);
+    wb.len() as u32
+}
+
+#[no_mangle]
+pub extern "C" fn wasm_spell_check_word(byte_len: u32) -> u32 {
+    let eng = engine();
+    let len = (byte_len as usize).min(eng.io_buf.len());
+    let word = String::from_utf8_lossy(&eng.io_buf[..len]).into_owned();
+    if eng.spell.is_valid_word(&word) { 1 } else { 0 }
+}
+
+#[no_mangle]
+pub extern "C" fn wasm_spell_suggest_word(byte_len: u32, max_suggestions: u32) -> u32 {
+    let eng = engine();
+    let len = (byte_len as usize).min(eng.io_buf.len());
+    let word = String::from_utf8_lossy(&eng.io_buf[..len]).into_owned();
+    let suggestions = eng.spell.suggest(&word, max_suggestions as usize);
+    let joined = suggestions.join("\n");
+    let jb = joined.as_bytes();
+    if eng.io_buf.len() < jb.len() {
+        eng.io_buf.resize(jb.len() + 16, 0);
+    }
+    eng.io_buf[..jb.len()].copy_from_slice(jb);
+    jb.len() as u32
+}
+
+#[no_mangle]
+pub extern "C" fn wasm_spell_tab_complete(byte_len: u32) -> u32 {
+    let eng = engine();
+    let len = (byte_len as usize).min(eng.io_buf.len());
+    let word = String::from_utf8_lossy(&eng.io_buf[..len]).into_owned();
+    let Some(best) = eng.spell.autocomplete_or_fix(&word) else {
+        return 0;
+    };
+    let bb = best.as_bytes();
+    if eng.io_buf.len() < bb.len() {
+        eng.io_buf.resize(bb.len() + 16, 0);
+    }
+    eng.io_buf[..bb.len()].copy_from_slice(bb);
+    bb.len() as u32
+}
+
+#[no_mangle]
+pub extern "C" fn wasm_spell_add_custom_word(byte_len: u32) {
+    let eng = engine();
+    let len = (byte_len as usize).min(eng.io_buf.len());
+    let word = String::from_utf8_lossy(&eng.io_buf[..len]).into_owned();
+    eng.spell.add_custom_word(&word);
+}
+
+#[no_mangle]
+pub extern "C" fn wasm_spell_check_viewport_spans() -> u32 {
+    let eng = engine();
+    eng.spell_error_spans.clear();
+
+    let rows_len = eng.viewport_rows.len();
+    for r_idx in 0..rows_len {
+        let row = eng.viewport_rows[r_idx];
+        let text_off = row.text_offset as usize;
+        let text_len = row.text_byte_len as usize;
+        if text_len == 0 || text_off + text_len > eng.viewport_text_buf.len() {
+            continue;
+        }
+        let line_bytes = &eng.viewport_text_buf[text_off..text_off + text_len];
+        let Ok(line_str) = std::str::from_utf8(line_bytes) else {
+            continue;
+        };
+
+        let span_start = row.span_offset as usize;
+        let span_end = (span_start + row.span_count as usize).min(eng.viewport_spans.len());
+
+        for sp_idx in span_start..span_end {
+            let sp = eng.viewport_spans[sp_idx];
+            let k = sp.kind;
+            // Only spellcheck prose-bearing token spans
+            let is_prose_span = k == TokenKind::Plain as u32
+                || k == TokenKind::Heading as u32
+                || k == TokenKind::List as u32
+                || k == TokenKind::Blockquote as u32
+                || k == TokenKind::Bold as u32
+                || k == TokenKind::Italic as u32
+                || k == TokenKind::CustomColorText as u32;
+            if !is_prose_span || sp.end_utf16 <= sp.start_utf16 {
+                continue;
+            }
+            let b_start = rope::utf16_to_byte_offset(line_bytes, sp.start_utf16 as usize);
+            let b_end = rope::utf16_to_byte_offset(line_bytes, sp.end_utf16 as usize);
+            if b_end <= b_start || b_end > line_str.len() {
+                continue;
+            }
+            let slice = &line_str[b_start..b_end];
+            let sbytes = slice.as_bytes();
+            let mut cur_b = 0usize;
+            let mut cur_u16 = sp.start_utf16 as usize;
+
+            while cur_b < sbytes.len() {
+                let ch_b = sbytes[cur_b];
+                if ch_b.is_ascii_alphabetic() {
+                    let w_start_b = cur_b;
+                    let w_start_u16 = cur_u16;
+                    while cur_b < sbytes.len() && (sbytes[cur_b].is_ascii_alphanumeric() || sbytes[cur_b] == b'\'' || sbytes[cur_b] == b'_') {
+                        cur_b += 1;
+                        cur_u16 += 1;
+                    }
+                    // Strip trailing apostrophe
+                    let mut w_end_b = cur_b;
+                    let mut w_end_u16 = cur_u16;
+                    while w_end_b > w_start_b && sbytes[w_end_b - 1] == b'\'' {
+                        w_end_b -= 1;
+                        w_end_u16 -= 1;
+                    }
+                    // Skip if attached after '.' or '/' or '=' or '[' (likely syntax/filename)
+                    let prev_char = if w_start_b > 0 { sbytes[w_start_b - 1] } else { b' ' };
+                    let next_char = if w_end_b < sbytes.len() { sbytes[w_end_b] } else { b' ' };
+                    if prev_char == b'.' || prev_char == b'/' || next_char == b'(' || next_char == b'=' {
+                        continue;
+                    }
+                    if w_end_b > w_start_b {
+                        let w_str = &slice[w_start_b..w_end_b];
+                        if should_spellcheck_prose_word(w_str) && !eng.spell.is_valid_word(w_str) {
+                            eng.spell_error_spans.push(row.doc_line);
+                            eng.spell_error_spans.push(w_start_u16 as u32);
+                            eng.spell_error_spans.push(w_end_u16 as u32);
+                        }
+                    }
+                } else {
+                    let (sb, su) = if ch_b < 0x80 {
+                        (1, 1)
+                    } else if ch_b < 0xE0 {
+                        (2, 1)
+                    } else if ch_b < 0xF0 {
+                        (3, 1)
+                    } else {
+                        (4, 2)
+                    };
+                    cur_b += sb;
+                    cur_u16 += su;
+                }
+            }
+        }
+    }
+
+    (eng.spell_error_spans.len() / 3) as u32
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -989,5 +1214,117 @@ mod tests {
         assert!(eng.lexer.lines[1].has_sketch);
         assert_eq!(eng.layout.entries[1].extra_height_px, 320 + 74);
     }
-}
 
+    #[test]
+    fn test_color_swatch_zero_space_and_line_scoping() {
+        let mut eng = Engine::new();
+        let doc = "[color=\n[color=#ff0000]only this line\nnot colored\n[color=#00ff00]multi start\nstill green\nend[/color]\nplain after";
+        eng.load_utf8(doc.as_bytes());
+
+        // Line 0: "[color=" emits a 0-width ColorSwatchSlot at col 7 with empty sentinel 0xFFFF_FFFF
+        let mut spans = Vec::new();
+        lexer::tokenize_visible_line("[color=", &eng.lexer.lines[0], &mut spans);
+        assert!(spans.iter().any(|s| s.kind == lexer::TokenKind::ColorSwatchSlot as u32 && s.start_utf16 == 7 && s.end_utf16 == 7 && s.rgb == 0xFFFF_FFFF));
+
+        // Line 1: unclosed "[color=#ff0000]only this line" colors line 1, MUST NOT leak to line 2
+        let mut line1_spans = Vec::new();
+        lexer::tokenize_visible_line("[color=#ff0000]only this line", &eng.lexer.lines[1], &mut line1_spans);
+        assert!(line1_spans.iter().any(|s| s.kind == lexer::TokenKind::CustomColorText as u32 && s.rgb == 0xFF0000));
+
+        let mut line2_spans = Vec::new();
+        lexer::tokenize_visible_line("not colored", &eng.lexer.lines[2], &mut line2_spans);
+        assert!(line2_spans.iter().all(|s| s.kind == lexer::TokenKind::Plain as u32));
+
+        // Lines 3..=5 have matching [/color] -> line 4 stays colored, line 6 is plain again
+        let mut line4_spans = Vec::new();
+        lexer::tokenize_visible_line("still green", &eng.lexer.lines[4], &mut line4_spans);
+        assert!(line4_spans.iter().all(|s| s.kind == lexer::TokenKind::CustomColorText as u32 && s.rgb == 0x00FF00));
+
+        let mut line6_spans = Vec::new();
+        lexer::tokenize_visible_line("plain after", &eng.lexer.lines[6], &mut line6_spans);
+        assert!(line6_spans.iter().all(|s| s.kind == lexer::TokenKind::Plain as u32));
+
+        // Incremental edit: adding [/color] on line 2 retrospectively turns line 2 into unclosed->closed scope or adding it after unclosed propagates!
+        let ins_pos = eng.rope.line_to_utf16(2) + "not colored".len();
+        eng.apply_text_change(ins_pos, ins_pos, "[/color]", ins_pos, ins_pos, ins_pos, ins_pos, 10.0, true);
+        let mut line2_after = Vec::new();
+        lexer::tokenize_visible_line("not colored[/color]", &eng.lexer.lines[2], &mut line2_after);
+        assert!(line2_after.iter().any(|s| s.kind == lexer::TokenKind::CustomColorText as u32 && s.rgb == 0xFF0000));
+
+        // Inline sketch tag only highlights tag itself
+        let mut sk_spans = Vec::new();
+        let sk_meta = lexer::analyze_line_meta("before [sketch:sk-1 300 300] after", 0);
+        lexer::tokenize_visible_line("before [sketch:sk-1 300 300] after", &sk_meta, &mut sk_spans);
+        assert!(sk_spans.iter().any(|s| s.kind == lexer::TokenKind::Plain as u32 && s.start_utf16 == 0 && s.end_utf16 == 7));
+        assert!(sk_spans.iter().any(|s| s.kind == lexer::TokenKind::SketchTag as u32 && s.start_utf16 == 7 && s.end_utf16 == 28));
+        assert!(sk_spans.iter().any(|s| s.kind == lexer::TokenKind::Plain as u32 && s.start_utf16 == 28));
+    }
+
+    #[test]
+    fn test_box_symbol_context_named_colors_and_spellcheck() {
+        let mut eng = Engine::new();
+        let doc = "Plain box □ stays plain\n[color=□ red]Theme red text[/color]\n[color=□ #d9a441]Hex text[/color]";
+        eng.load_utf8(doc.as_bytes());
+
+        // Line 0: □ outside [color=] is TokenKind::Plain
+        let mut spans0 = Vec::new();
+        lexer::tokenize_visible_line("Plain box □ stays plain", &eng.lexer.lines[0], &mut spans0);
+        assert!(spans0.iter().all(|s| s.kind == lexer::TokenKind::Plain as u32));
+
+        // Line 1: □ inside [color=□ red] is ColorSwatchSlot spanning [7..8] with theme-tuned red 0xC9544D
+        let mut spans1 = Vec::new();
+        lexer::tokenize_visible_line("[color=□ red]Theme red text[/color]", &eng.lexer.lines[1], &mut spans1);
+        assert!(spans1.iter().any(|s| s.kind == lexer::TokenKind::ColorSwatchSlot as u32 && s.start_utf16 == 7 && s.end_utf16 == 8 && s.rgb == 0xC9544D));
+        assert!(spans1.iter().any(|s| s.kind == lexer::TokenKind::CustomColorText as u32 && s.rgb == 0xC9544D));
+
+        // Spellcheck checks + typo suggestions
+        assert!(eng.spell.is_valid_word("something"));
+        assert!(!eng.spell.is_valid_word("somehting"));
+        let sugs = eng.spell.suggest("somehting", 5);
+        assert_eq!(sugs.first().map(|s| s.as_str()), Some("something"));
+
+        // Preserves capitalization & handles contractions cleanly
+        assert!(eng.spell.is_valid_word("don't"));
+        assert!(eng.spell.is_valid_word("player's"));
+        let sugs_cap = eng.spell.suggest("Somehting", 3);
+        assert_eq!(sugs_cap.first().map(|s| s.as_str()), Some("Something"));
+
+        // Tab autocomplete / typo-fix handles "somehthin" and prefix "algorit"
+        assert_eq!(eng.spell.autocomplete_or_fix("somehthin").as_deref(), Some("something"));
+        assert_eq!(eng.spell.autocomplete_or_fix("Somehthin").as_deref(), Some("Something"));
+        assert_eq!(eng.spell.autocomplete_or_fix("algorit").as_deref(), Some("algorithm"));
+        assert_eq!(eng.spell.autocomplete_or_fix("someth").as_deref(), Some("something"));
+    }
+
+    #[test]
+    fn test_incremental_closer_inserted_with_existing_downstream_closer() {
+        let mut eng = Engine::new();
+        let doc = "[color=□yellow]line0\nline1\n\nline3\nline4\nline5[/color]\nplain6";
+        eng.load_utf8(doc.as_bytes());
+
+        // Inserting [/color] at end of line 3 must keep line 3 colored before [/color] and uncolor lines 4..5
+        let ins_pos = eng.rope.line_to_utf16(3) + "line3".len();
+        eng.apply_text_change(ins_pos, ins_pos, "[/color]", ins_pos, ins_pos, ins_pos, ins_pos, 20.0, true);
+
+        let mut spans3 = Vec::new();
+        lexer::tokenize_visible_line("line3[/color]", &eng.lexer.lines[3], &mut spans3);
+        assert!(
+            spans3.iter().any(|s| s.kind == lexer::TokenKind::CustomColorText as u32 && s.rgb == 0xD9A441),
+            "line 3 text before [/color] must remain colored"
+        );
+
+        let mut spans4 = Vec::new();
+        lexer::tokenize_visible_line("line4", &eng.lexer.lines[4], &mut spans4);
+        assert!(
+            spans4.iter().all(|s| s.kind == lexer::TokenKind::Plain as u32),
+            "line 4 after new [/color] must become plain"
+        );
+
+        // Undoing [/color] restores color on line 4
+        let d = eng.undo.pop_undo().unwrap();
+        eng.apply_text_change(d.pos_utf16, d.pos_utf16 + d.inserted_utf16, &d.deleted_text, 0, 0, 0, 0, 0.0, false);
+        let mut spans4_undo = Vec::new();
+        lexer::tokenize_visible_line("line4", &eng.lexer.lines[4], &mut spans4_undo);
+        assert!(spans4_undo.iter().all(|s| s.kind == lexer::TokenKind::CustomColorText as u32 && s.rgb == 0xD9A441));
+    }
+}
